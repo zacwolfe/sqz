@@ -5022,6 +5022,33 @@ mod ci_hook_tests {
     }
 
     #[test]
+    fn stale_post_hook_matcher_gains_read_on_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.local.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "hooks": {
+                    "PostToolUse": [{
+                        "matcher": "Bash",
+                        "hooks": [{ "type": "command", "command": "/usr/bin/sqz hook claude-post" }]
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert!(merge_sqz_hooks_into_settings(&path, "/usr/bin/sqz").unwrap());
+
+        let merged = read_json(&path);
+        let post = merged["hooks"]["PostToolUse"].as_array().unwrap();
+        assert_eq!(post.len(), 1, "the stale entry is replaced, not duplicated: {merged}");
+        assert_eq!(post[0]["matcher"], "Bash|Read");
+        assert_eq!(post[0]["hooks"][0]["command"], "/usr/bin/sqz hook claude-post");
+    }
+
+    #[test]
     fn project_uninstall_keeps_permissions_claude_saved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".claude").join("settings.local.json");
