@@ -168,4 +168,17 @@ mod tests {
         assert!(mock_counter(&capped) <= 108);
     }
 
+    #[test]
+    fn test_large_output_performance() {
+        // 1.3MB string. If this is quadratic, it will take seconds.
+        // With binary search, it should be near-instant.
+        let text = "a".repeat(1_300_000);
+        let start = std::time::Instant::now();
+        let capped = cap_to_tokens(&text, 8000, |s| (s.len() as u32 / 4) + 1).expect("Should cap");
+        let duration = start.elapsed();
+        
+        assert!(duration.as_millis() < 100, "Capping 1.3MB took too long: {:?}. Binary search likely broken.", duration);
+        assert!(capped.contains("chars omitted"));
+    }
+
 }
