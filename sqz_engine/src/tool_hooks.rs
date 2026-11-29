@@ -7,7 +7,7 @@
 ///
 /// Supported hook formats (tools that support command rewriting via hooks):
 /// - Claude Code: .claude/settings.local.json or ~/.claude/settings.json (nested
-///   PreToolUse, matcher "Bash|PowerShell", plus PostToolUse for Bash and
+///   PreToolUse, matcher "Bash|PowerShell", plus PostToolUse for Bash/Read and
 ///   two allow rules for the parts the rewrite adds)
 /// - Gemini CLI: .gemini/settings.json (nested BeforeTool, matcher: "run_shell_command")
 /// - OpenCode: ~/.config/opencode/plugins/sqz.ts (TypeScript plugin, tool.execute.before)
@@ -172,11 +172,12 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
     // Only intercept Bash/shell tool calls.
     //
     // Claude Code's built-in tools (Read, Grep, Glob, Write) bypass shell
-    // hooks entirely. A PostToolUse hook can now replace a result, but the
-    // replacement must match each tool's own result shape and Read's
-    // feeds Claude Code's edit tracking, so only Bash results are
-    // replaced there (`claude_post_tool_use_target`). The MCP server
-    // (sqz-mcp) provides compressed alternatives to the built-in tools.
+    // hooks entirely, so the PreToolUse rewrite never sees them. A
+    // PostToolUse hook can replace a result instead, and
+    // `claude_post_tool_use_target` now covers Read as well as Bash. Read
+    // feeds Claude Code's edit tracking, so its replacement is limited to
+    // `file.content`, keeps every sibling field, and is off by default in
+    // any session that sets SQZ_NO_READ_HOOK.
     let is_shell = matches!(tool_name, "Bash" | "bash" | "Shell" | "shell" | "terminal"
         | "run_terminal_command" | "run_shell_command" | "execute_bash"
         | "PowerShell" | "powershell" | "pwsh")
@@ -585,6 +586,7 @@ pub fn generate_hook_configs(sqz_path: &str) -> Vec<ToolHookConfig> {
         //                 (matcher "Bash|PowerShell" covers both Unix and
         //                 Windows shells without firing on Read/Edit/etc.)
         //   PostToolUse:  compress the output of a successful Bash command
+        //                 or the file text of a Read Claude Code didn't cut
         //                 the PreToolUse hook left alone
         //   PreCompact:   mark sqz's dedup refs stale before Claude Code
         //                 summarises older turns. Otherwise our §ref:HASH§
@@ -1622,7 +1624,11 @@ fn sqz_hook_entries(sqz_path: &str) -> [(&'static str, serde_json::Value, &'stat
         (
             "PostToolUse",
             serde_json::json!({
-                "matcher": "Bash",
+                "matcher": "Bash|Read",
+                // Bash results are shrunk in place; Read results are
+                // shrunk only in `file.content`, which is why the matcher
+                // names Read explicitly (issue: big Read results were the
+                // largest untouched token sink).
                 "hooks": [{ "type": "command", "command": format!("{sqz_path} hook claude-post") }]
             }),
             "hook claude-post",
@@ -2477,14 +2483,25 @@ fn claude_rewrite(
     None
 }
 
-/// A successful Bash result the Claude Code PostToolUse hook may shrink.
+/// Which part of a tool result the hook is allowed to rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostToolUseBody {
+    /// A Bash result: the top-level `stdout` and `stderr` strings.
+    Shell,
+    /// A Read result: the file text at `file.content`.
+    ReadFile,
+}
+
+/// A successful tool result the Claude Code PostToolUse hook may shrink.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostToolUseTarget {
     /// The tool's result object. A replacement must keep its shape, so
-    /// only `stdout` and `stderr` should change.
+    /// only `stdout`/`stderr` (Bash) or `file.content` (Read) may change.
     pub response: serde_json::Map<String, serde_json::Value>,
     /// The stats and formatter label for its output.
     pub label: String,
+    /// The part of `response` that holds the text to shrink.
+    pub body: PostToolUseBody,
 }
 
 /// Decide whether a Claude Code PostToolUse payload is worth compressing:
@@ -2492,31 +2509,51 @@ pub struct PostToolUseTarget {
 /// text output that Claude Code hasn't truncated. Claude Code only runs
 /// PostToolUse after a command exits 0; a failure goes to
 /// PostToolUseFailure, which can't replace output.
+/// Decide whether a Claude Code PostToolUse payload is worth compressing:
+/// a Bash call the PreToolUse hook didn't already pipe through sqz, or a
+/// Read of a file large enough that a smaller result still helps, with
+/// text output Claude Code hasn't truncated. Claude Code only runs
+/// PostToolUse after a tool succeeds; a failure can't replace output.
 pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     let parsed: serde_json::Value = serde_json::from_str(input).ok()?;
     if parsed.get("hook_event_name").and_then(|v| v.as_str()) != Some("PostToolUse")
-        || parsed.get("tool_name").and_then(|v| v.as_str()) != Some("Bash")
         || runs_in_background(&parsed)
     {
         return None;
     }
+    let response = parsed.get("tool_response")?.as_object()?.clone();
+    match parsed.get("tool_name").and_then(|v| v.as_str())? {
+        "Bash" => bash_post_tool_use_target(&parsed, response),
+        "Read" => read_post_tool_use_target(response),
+        _ => None,
+    }
+}
+
+/// The output length past which Claude Code has already cut the result and
+/// shows only a preview, so a smaller replacement changes nothing.
+fn post_tool_use_output_limit() -> usize {
+    std::env::var("BASH_MAX_OUTPUT_LENGTH")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(30_000)
+}
+
+/// A Bash result worth replacing: text output Claude Code hasn't cut.
+fn bash_post_tool_use_target(
+    parsed: &serde_json::Value,
+    response: serde_json::Map<String, serde_json::Value>,
+) -> Option<PostToolUseTarget> {
     let command = parsed.pointer("/tool_input/command")?.as_str()?;
     if command.contains("sqz compress")
         || crate::shell_scan::plan(command) == Err(crate::shell_scan::Skip::AlreadySqz)
     {
         return None;
     }
-    let response = parsed.get("tool_response")?.as_object()?.clone();
     let flag = |k: &str| response.get(k).and_then(|v| v.as_bool()) == Some(true);
     if flag("isImage") || flag("interrupted") {
         return None;
     }
-    // Past this many characters Claude Code has already cut the output and
-    // shows only a preview, so a smaller replacement changes nothing.
-    let limit = std::env::var("BASH_MAX_OUTPUT_LENGTH")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(30_000);
+    let limit = post_tool_use_output_limit();
     let long = |k: &str| {
         response
             .get(k)
@@ -2526,7 +2563,46 @@ pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     if response.get("stdout").and_then(|v| v.as_str()).is_none() || long("stdout") || long("stderr") {
         return None;
     }
-    Some(PostToolUseTarget { response, label: post_tool_use_label(command) })
+    Some(PostToolUseTarget {
+        response,
+        label: post_tool_use_label(command),
+        body: PostToolUseBody::Shell,
+    })
+}
+
+/// Shortest Read result worth replacing; below this the reply costs more
+/// than the savings.
+const READ_HOOK_MIN_CHARS: usize = 2_000;
+
+/// `SQZ_NO_READ_HOOK=1` (or `true`) stops the hook from touching Read
+/// results and leaves them exactly as Claude Code produced them.
+fn read_hook_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("true")
+    })
+}
+
+/// A Read result worth replacing: a text file big enough to matter, whose
+/// content Claude Code hasn't already cut.
+fn read_post_tool_use_target(
+    response: serde_json::Map<String, serde_json::Value>,
+) -> Option<PostToolUseTarget> {
+    if read_hook_disabled(std::env::var("SQZ_NO_READ_HOOK").ok().as_deref()) {
+        return None;
+    }
+    let file = response.get("file")?.as_object()?;
+    let path = file.get("filePath")?.as_str()?;
+    let content = file.get("content")?.as_str()?;
+    let len = content.chars().count();
+    if len < READ_HOOK_MIN_CHARS || len >= post_tool_use_output_limit() {
+        return None;
+    }
+    Some(PostToolUseTarget {
+        response: response.clone(),
+        label: format!("cat {path}"),
+        body: PostToolUseBody::ReadFile,
+    })
 }
 
 /// Whether sqz's Claude Code hooks, as `sqz init` installs them, compress a
@@ -4873,7 +4949,7 @@ mod ci_hook_tests {
             serde_json::json!(["Bash(npm test)", "Bash(set -o pipefail)", "Bash(sqz compress --cmd *)"])
         );
         assert_eq!(v["permissions"]["deny"], serde_json::json!(["Bash(rm *)"]));
-        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Bash");
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Bash|Read");
         assert_eq!(
             v["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
             "/usr/local/bin/sqz hook claude-post"
@@ -4996,8 +5072,6 @@ mod ci_hook_tests {
             post("ls", serde_json::json!({"stdout": "a".repeat(30_000), "stderr": ""})),
             serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                 "tool_input": {"command": "ls"}, "tool_response": ok}).to_string(),
-            serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
-                "tool_input": {"file_path": "/x"}, "tool_response": ok}).to_string(),
             serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
                 "tool_input": {"command": "make", "run_in_background": true}, "tool_response": ok}).to_string(),
             "not json".to_string(),
@@ -5005,5 +5079,68 @@ mod ci_hook_tests {
         for input in skipped {
             assert_eq!(claude_post_tool_use_target(&input), None, "{input}");
         }
+    }
+
+    fn read_post(path: &str, content: &str) -> String {
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": path},
+            "tool_response": {
+                "type": "text",
+                "file": {
+                    "filePath": path,
+                    "content": content,
+                    "numLines": content.lines().count(),
+                    "startLine": 1,
+                    "totalLines": content.lines().count(),
+                }
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn post_tool_use_picks_long_read_results() {
+        let content = "line of the file\n".repeat(1_000);
+        let t = claude_post_tool_use_target(&read_post("/tmp/a.txt", &content)).unwrap();
+        assert_eq!(t.body, PostToolUseBody::ReadFile);
+        assert_eq!(t.label, "cat /tmp/a.txt");
+        assert_eq!(
+            t.response.get("file").and_then(|f| f.get("numLines")).and_then(|v| v.as_u64()),
+            Some(1_000),
+            "the rest of the Read result must be carried through unchanged"
+        );
+
+        let short = "line of the file\n".repeat(10);
+        assert_eq!(claude_post_tool_use_target(&read_post("/tmp/a.txt", &short)), None);
+        let huge = "x".repeat(40_000);
+        assert_eq!(claude_post_tool_use_target(&read_post("/tmp/a.txt", &huge)), None);
+        let no_file = serde_json::json!({
+            "hook_event_name": "PostToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": "/x"}, "tool_response": {"type": "text"},
+        })
+        .to_string();
+        assert_eq!(claude_post_tool_use_target(&no_file), None);
+    }
+
+    #[test]
+    fn read_hook_kill_switch_parses_truthy_values() {
+        assert!(read_hook_disabled(Some("1")));
+        assert!(read_hook_disabled(Some(" TRUE ")));
+        assert!(!read_hook_disabled(Some("0")));
+        assert!(!read_hook_disabled(Some("")));
+        assert!(!read_hook_disabled(None));
+    }
+
+    #[test]
+    fn installed_post_tool_use_matcher_covers_read() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&claude_settings_content("/usr/bin/sqz")).unwrap();
+        let post = parsed["hooks"]["PostToolUse"].as_array().unwrap();
+        assert_eq!(post.len(), 1);
+        assert_eq!(post[0]["matcher"].as_str().unwrap(), "Bash|Read");
+        let command = post[0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.contains("hook claude-post"), "got: {command}");
     }
 }
