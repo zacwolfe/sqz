@@ -791,7 +791,9 @@ here.
 
 `sqz gain` (`sqz/src/main.rs:3153`) records `tokens_saved` per day and per
 project. It has no per-stage attribution and no per-tool-class breakdown, so the
-pipeline cannot report which stage paid on a given run, the twenty-three dormant modules above cannot be measured at all, and the ordering in this section is argument rather than evidence.
+pipeline cannot report which stage paid on a given run, the twenty-three dormant
+modules above cannot be measured at all, and the ordering in this section is
+argument rather than evidence.
 
 The cheapest way to convert the rest of this list into numbers is to instrument
 per-stage attribution in `gain` and to measure the 30000-char cliff, since both
