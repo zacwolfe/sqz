@@ -686,7 +686,7 @@ the host or the protocol, not another pipeline stage.
 
 | gap | why it matters | effort | risk |
 |---|---|---|---|
-| built-in `Read` bypasses sqz | 28.5% of sampled tokens; 61% of reads are repeats | S to M | medium |
+| repeat reads pay full price | a `Read` result is answered literally, so the 61% of reads that repeat cannot come back as a `§ref`; 1.32M tokens in that set stay unrecovered | M | medium |
 | MCP proxy compresses `tools/call` and `resources/read` text | `structuredContent` is still untouched | M | low |
 | dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:120`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
 | Claude Code default mode skips piped commands | Bash is the largest traffic source | M | medium |
