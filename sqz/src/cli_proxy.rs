@@ -1451,9 +1451,21 @@ mod tests {
     #[test]
     fn test_output_cap_limits_huge_output() {
         let (proxy, _dir) = isolated_proxy();
-        // Build a ~1.3MB string: 24 lines, each ~55KB
-        let line = "a".repeat(55000);
-        let output = (0..24).map(|i| format!("line {i}: {line}")).collect::<Vec<_>>().join("\n");
+        // Build a ~1.3MB string: 24 lines, each ~55KB. Each line is a distinct
+        // run of pseudo-random hex from a small LCG, so no earlier pipeline
+        // stage (row collapse, entropy split) can shorten it and starve the cap.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let output = (0..24)
+            .map(|_| {
+                let mut block = String::with_capacity(55000);
+                while block.len() < 55000 {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    block.push_str(&format!("{state:016x}"));
+                }
+                block
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         
         let result = proxy.intercept_output("huge_cmd", &output);
         
