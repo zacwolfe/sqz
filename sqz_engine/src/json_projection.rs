@@ -156,38 +156,6 @@ pub fn project_json(input: &str, config: &ProjectionConfig) -> Result<Projection
 
     project_value(&mut value, config, 0, &mut fields_removed, &mut omitted_names);
 
-    /// Name the removed fields once, on the root object, so a caller can ask
-    /// for them again instead of guessing why a value vanished. Controlled by
-    /// `hint_omitted_fields` (and `SQZ_NO_JSON_HINT=1`), and never added when
-    /// nothing was removed.
-    fn note_omitted_fields(
-        value: &mut serde_json::Value,
-        omitted: &[String],
-        fields_removed: usize,
-        config: &ProjectionConfig,
-    ) {
-        if !config.hint_omitted_fields || fields_removed == 0 || omitted.is_empty() {
-            return;
-        }
-        let Some(map) = value.as_object_mut() else {
-            return;
-        };
-        let mut names = omitted.to_vec();
-        names.sort();
-        // A pathological payload can drop dozens of keys; name a sample so the
-        // hint itself stays cheaper than the fields it replaced.
-        const MAX_NAMES: usize = 12;
-        let shown = names.len().min(MAX_NAMES);
-        let mut hint = names[..shown].join(", ");
-        if names.len() > shown {
-            hint.push_str(&format!(" (+{} more)", names.len() - shown));
-        }
-        map.insert(
-            "_sqz_omitted".to_string(),
-            serde_json::Value::String(format!("fields dropped by sqz projection: {hint}")),
-        );
-    }
-
     note_omitted_fields(&mut value, &omitted_names, fields_removed, config);
 
     let projected = serde_json::to_string(&value)
@@ -210,6 +178,38 @@ pub fn project_json(input: &str, config: &ProjectionConfig) -> Result<Projection
             tokens_saved: 0,
         })
     }
+}
+
+/// Name the removed fields once, on the root object, so a caller can ask
+/// for them again instead of guessing why a value vanished. Controlled by
+/// `hint_omitted_fields` (and `SQZ_NO_JSON_HINT=1`), and never added when
+/// nothing was removed.
+fn note_omitted_fields(
+    value: &mut serde_json::Value,
+    omitted: &[String],
+    fields_removed: usize,
+    config: &ProjectionConfig,
+) {
+    if !config.hint_omitted_fields || fields_removed == 0 || omitted.is_empty() {
+        return;
+    }
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    let mut names = omitted.to_vec();
+    names.sort();
+    // A pathological payload can drop dozens of keys; name a sample so the
+    // hint itself stays cheaper than the fields it replaced.
+    const MAX_NAMES: usize = 12;
+    let shown = names.len().min(MAX_NAMES);
+    let mut hint = names[..shown].join(", ");
+    if names.len() > shown {
+        hint.push_str(&format!(" (+{} more)", names.len() - shown));
+    }
+    map.insert(
+        "_sqz_omitted".to_string(),
+        serde_json::Value::String(format!("fields dropped by sqz projection: {hint}")),
+    );
 }
 
 /// Recursively project a JSON value, removing low-value fields.
@@ -669,4 +669,43 @@ mod tests {
             let _ = result.fields_removed;
         }
     }
+
+#[test]
+fn test_hint_names_the_omitted_fields() {
+    let input = json!({
+        "name": "Alice",
+        "etag": "W/1",
+        "__v": 3
+    });
+    let config = ProjectionConfig::default();
+    let result = project_json(&serde_json::to_string(&input).unwrap(), &config).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&result.data).unwrap();
+
+    assert!(parsed.get("__v").is_none());
+    assert!(parsed.get("etag").is_none());
+    assert_eq!(parsed["name"], "Alice");
+
+    let hint = parsed["_sqz_omitted"].as_str().unwrap();
+    assert!(hint.contains("__v"));
+    assert!(hint.contains("etag"));
+}
+
+#[test]
+fn test_hint_can_be_switched_off() {
+    let input = json!({
+        "name": "Alice",
+        "etag": "W/1",
+        "__v": 3
+    });
+    let config = ProjectionConfig {
+        hint_omitted_fields: false,
+        ..Default::default()
+    };
+    let result = project_json(&serde_json::to_string(&input).unwrap(), &config).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&result.data).unwrap();
+
+    assert!(parsed.get("__v").is_none());
+    assert!(parsed.get("etag").is_none());
+    assert!(parsed.get("_sqz_omitted").is_none());
+}
 }
