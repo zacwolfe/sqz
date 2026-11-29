@@ -155,6 +155,39 @@ pub fn project_json(input: &str, config: &ProjectionConfig) -> Result<Projection
     let mut omitted_names: Vec<String> = Vec::new();
 
     project_value(&mut value, config, 0, &mut fields_removed, &mut omitted_names);
+
+    /// Name the removed fields once, on the root object, so a caller can ask
+    /// for them again instead of guessing why a value vanished. Controlled by
+    /// `hint_omitted_fields` (and `SQZ_NO_JSON_HINT=1`), and never added when
+    /// nothing was removed.
+    fn note_omitted_fields(
+        value: &mut serde_json::Value,
+        omitted: &[String],
+        fields_removed: usize,
+        config: &ProjectionConfig,
+    ) {
+        if !config.hint_omitted_fields || fields_removed == 0 || omitted.is_empty() {
+            return;
+        }
+        let Some(map) = value.as_object_mut() else {
+            return;
+        };
+        let mut names = omitted.to_vec();
+        names.sort();
+        // A pathological payload can drop dozens of keys; name a sample so the
+        // hint itself stays cheaper than the fields it replaced.
+        const MAX_NAMES: usize = 12;
+        let shown = names.len().min(MAX_NAMES);
+        let mut hint = names[..shown].join(", ");
+        if names.len() > shown {
+            hint.push_str(&format!(" (+{} more)", names.len() - shown));
+        }
+        map.insert(
+            "_sqz_omitted".to_string(),
+            serde_json::Value::String(format!("fields dropped by sqz projection: {hint}")),
+        );
+    }
+
     note_omitted_fields(&mut value, &omitted_names, fields_removed, config);
 
     let projected = serde_json::to_string(&value)
