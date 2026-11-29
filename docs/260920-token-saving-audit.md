@@ -46,10 +46,16 @@ projects between 2026-05-09 and 2026-05-31) shows where savings were being lost.
 Five calls produced 92% of the tokens and sqz removed almost none of them. The
 four largest were 1,041,242, 947,983, 771,140, and 770,072 original tokens, all
 from `sed` and `grep` over a 1.3 MB HTML mockup. That output was effectively a
-verbatim copy. The immediate cause was segment granularity: the largest cached
-original has 24 lines and only a trailing double newline, so `split_segments`
-falls back to 10-line groups and produces three segments of 1,075,195, 248,877,
-and 141 bytes. Median entropy is 5.998 bits, so the two large segments survive.
+verbatim copy. The immediate cause was segment granularity.
+The 1,324,215-byte cached original behind the 2026-05-19 07:49 call that logged
+947,983 tokens is 23 newline-terminated lines with no blank line, so
+`split_segments` (`sqz_engine/src/entropy_truncator.rs:454`) skips the `\n\n`
+path and falls back to 10-line groups, producing three segments of 10, 10, and
+3 lines and 1,075,195, 248,877, and 140 bytes (1,324,212 in total, three bytes
+short of the original because `chunk.join` drops the trailing `\n` of each
+chunk). Median per-segment byte entropy is 5.9984 bits (5.9984 / 6.0013 /
+5.0129), so the
+two large segments survive.
 A 1 MB segment is never subdivided. Fix 02's cap and fix 11's JSON handling
 attack this from the top. The segment splitter itself is unchanged.
 
@@ -84,9 +90,19 @@ Three comparison points:
 - `series` is `5441bab`, the commit before the first fix in this series.
 - `fix05` is `0fc5eaf`, the baseline the measurement harness was pinned to and
   the first commit that keeps content only when the output declares the loss.
-- `HEAD` is the last row of the fix table below.
+- The table's `HEAD` column is `618cde4` (502 commits), the last row of the fix
+  `424f46a` tree (527 commits) every number in the provenance pass at the end of
+  this doc was re-measured on; `dc5b929` is `424f46a~21` and 506 commits. The
+  `git status` byte figures below (559 versus 599) are authoring-time and are not
+  re-derived here. `424f46a` is `21 files changed, 1530 insertions(+), 210
+  deletions(-)` ahead of `618cde4`, of which `11 files changed, 1035
+  insertions(+), 88 deletions(-)` fall under `sqz_engine/src` and `sqz/src`. The
+  two commits are byte-identical for `cat` of a source file, `git diff`, `ls -la`,
+  and `ls -laR`; `git status` differs by 40 bytes (559 versus 599), and `git log
+  -40 --stat` does not, because the two ranges cover different commits: 32,667
+  bytes at `618cde4`, 31,852 at `dc5b929`, and 37,179 at `424f46a`.
 
-| fixture | input | series | reduction | fix05 | reduction | HEAD | reduction |
+| fixture | input | series | reduction | fix05 | reduction | HEAD (stale) | reduction |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | api.json | 26533 | 10979 | 58.6% | 9139 | 65.6% | 7267 | 72.6% |
 | cargo_test.txt | 8418 | 8418 | 0.0% | 8418 | 0.0% | 283 | 96.6% |
@@ -99,6 +115,11 @@ Three comparison points:
 | server.log | 99573 | 50835 | 48.9% | 11444 | 88.5% | 5950 | 94.0% |
 | tsc.txt | 14690 | 14690 | 0.0% | 13423 | 8.6% | 4945 | 66.3% |
 | **total** | **221746** | **134448** | **39.4%** | **89014** | **59.9%** | **44939** | **79.7%** |
+
+No value in the `HEAD` column reproduces at `424f46a`, including the total: the
+same ten stand-ins re-measured at HEAD total 89,407 bytes (59.7%), and
+`api.json` alone returns 10,753 rather than 7,267. The corpus provenance
+paragraph below records why.
 
 ## The fixes
 
@@ -119,7 +140,21 @@ same way. A fixture not listed did not move.
 | 10 | `8347ef4` | none of the ten; a real `curl` capture went 2687 -> 250 |
 | 11 | `618cde4` | api 9139 -> 7267 |
 
-Two rows look backwards because they are correctness fixes. Fix 03 stopped the
+Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
+`pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
+`sqz_engine/src/size_cap.rs` at `caff098`, `618cde4`, and `424f46a`,
+and the omitted character count is payload-dependent rather than
+constant: at HEAD the same 99,573-byte `server.log` prints
+`[... 89034 chars omitted: output exceeded the 8000-token cap; kept first and last halves ...]`
+and returns 10,677 bytes (`--mode auto` with a fresh `SQZ_DB_PATH`; `--mode default`,
+`safe`, and `aggressive` all return 10,634 bytes, because `aggressive` is rejected by
+the verifier and re-runs in safe mode; a second run against that warmed database
+returns 24 bytes, a bare `§ref:` repeat marker with no omission marker), while a
+2,039,175-byte `cat sqz_engine/src/*.rs` prints
+`[... 1983386 chars omitted: output exceeded the 8000-token cap; kept first and last halves ...]`
+and returns 33,498 bytes.
+
+Two rows look backwards because they are correctness fixes. Fix 03 stopped the (FIXED)
 safe fallback from returning the reduction its own verifier had rejected. Before
 it, `npm install` output compressed to 11580 bytes in default mode at confidence
 50%, verification failed, and the failing output was returned anyway. After it,
@@ -267,11 +302,50 @@ records than `1bfdc74` is the price of fitting the declared count inside the
 budget: 56 records plus a count of 64 is recoverable, 98 records with the count
 cut away is not.
 
+Re-measured at HEAD, the JSON branch still has no `cap_to_tokens` call of its own.
+The cap that lands on a JSON payload today arrives after the object has been
+re-encoded as TOON text, or through the verifier's fallback to safe mode. It does
+not arrive from the array loop, which leaves early whenever no array is
+large enough.
+
+The reason the JSON branch can leave a payload over the ceiling is that
+`cap_json_arrays_to_chars` only shrinks something when it finds an array with
+more than `max_items` (5) elements whose serialized size exceeds `max_chars`; on a
+JSON body whose arrays are all five items or fewer, or that has no arrays at all,
+it returns `false` without modifying `value`, and the caller's loop in
+`sqz_engine/src/pipeline.rs` breaks on that `false` (the
+`if !cap_json_arrays_to_chars(...) { break; }` arm inside the
+`while self.count_tokens(&data, preset) > max_tokens && budget > 16` loop). So a
+large array-free JSON payload never reaches `size_cap::cap_to_tokens` at all: the
+`else if let Some(capped) = size_cap::cap_to_tokens(...)` branch is unreachable
+once `json_value` is `Some`, and the only thing that keeps such a payload bounded
+is the verifier rejecting it and safe mode re-running on the TOON and text. That is
+consistent with the measurement: the base64 JSON falls back with
+`[min_retention, preservation]` in both default and aggressive, while a
+20000-record JSON array shrinks in the JSON branch itself with no fallback. The two
+payloads behind those figures (a 699,812-byte base64 object and a 708,891-byte
+array) are absent from the tree with no recorded generator, so those four numbers
+cannot be re-derived here. The nearest payloads that are present,
+`json_obj.json` (800,012 bytes) and `json_arr.json` (428,898 bytes) in the
+repository root, reproduce the fallback line but not the size quoted above: the
+object falls back in both modes. `default` reports `verifier rejected
+[min_retention, preservation]` and `aggressive` reports `verifier rejected
+aggressive [min_retention, preservation]`; both then emit 11,159 bytes, its
+base64 `data` value head/tail sliced at the 8000-token cap instead of reduced.
+The array never falls back: it shrinks inside the JSON branch itself to 115 bytes
+in both modes, collapsing
+its 20,000 rows to a single `[×19999 rows omitted: field 1 spans ...]` fold.
+
 ## Evidence the fixes are working
 
-Everything below was run against `sqz 2.2.0` built from this tree and installed
-at `~/.cargo/bin/sqz`, with `/usr/local/bin/sqz` symlinked to it, so it measures
-the shipped binary and not a dev-only path. Every command is copy-pasteable.
+Everything below was run against `sqz 2.2.0` installed at `~/.cargo/bin/sqz`, with
+`/usr/local/bin/sqz` symlinked to it, so it measures the shipped binary and not a
+dev-only path. That file and `./target/release/sqz` are both 14,892,320 bytes and
+agree on every fixture below, but the installed file's mtime is Nov 26 22:28,
+earlier than the 2026-11-27 14:23 -0800 commit time of `424f46a`, so it was built
+from an earlier point in the series rather than from `424f46a` itself. Every
+command is copy-pasteable from a clean checkout except the block below, which
+reads `/tmp/sqzcorpus`, a directory that was never committed to this tree.
 
 ### The installed binary reproduces the table
 
@@ -298,10 +372,42 @@ done
 | tsc.txt | 4945 | 4945 | 4945 |
 | progress.txt | 250 | 250 | 250 |
 
-Zero disagreements. The eleven outputs sum to 45,189 bytes: 44,939 for the ten
+Zero disagreements between those three authoring-time snapshots, none of which
+reproduces at HEAD. The eleven outputs sum to 45,189 bytes: 44,939 for the ten
 fixtures plus 250 for the capture. The ten-fixture total is 79.7% below the
-221,746-byte input and 66.6% below the 89,014 the same corpus measured at
+221,746-byte input and 49.5% below the 89,014 the same corpus measured at
 `fix05`.
+
+**Corpus provenance.** `/tmp/sqzcorpus` was never committed. The ten root fixtures
+measured above are size-matched stand-ins: all ten are single-line with no trailing
+newline (`wc -l` returns 0), all ten share the generated prefix `q.#~C?<1~-v~e+kV$#+;`,
+and `rg -ci error server.log` returns 0, so fix 07's row cannot be re-run from them
+as written. The ten stand-ins total 221,746 bytes, matching the input-column total
+above exactly, but they are not the same bytes: re-running all ten at HEAD with
+`SQZ_NO_DEDUP=1 --no-cache` yields outputs totalling 89,407 bytes against a fresh
+session database (`SQZ_DB_PATH` pointing at a deleted file) and 81,887 bytes once
+that same database has been warmed by those ten inputs, so every output-column
+number in this doc describes the absent corpus rather than the stand-ins. The two
+totals are two states of one database rather than two measurements of the corpus:
+over eight consecutive passes against a single database the total was 89,407, 89,407,
+then 81,887 for the remaining six, as the database grew from 1,101,824 bytes to
+1,789,952 by the third pass (frozen at that exact size through passes 3-7) and
+1,822,720 by the eighth, while `recall_index` and `cache_entries` filled.
+`--no-cache` therefore does not pin the figure: it suppresses the result-cache
+read but not the writes. 81,887 is a warm-database steady state, 63.1% below
+221,746, against 59.7% for the cold 89,407. `progress.txt`, the 250-byte capture
+that is the eleventh output, does not exist anywhere in this tree, so the 45,189
+total cannot be re-derived here. The `series`, `fix05`, and `HEAD` columns are
+authoring-time snapshots of those stand-ins and of the recorded history, not
+numbers reproducible from this repository. Re-measuring the ten stand-ins at
+`424f46a` under `--mode safe|default|aggressive` plus `auto` and the unlisted
+names `balanced` and `conservative`, which all take the same auto arm
+with `SQZ_NO_DEDUP=1 --no-cache` and a fresh `SQZ_DB_PATH` never reproduces the
+`HEAD` column: `cargo_test.txt` returns 8418 bytes in every mode but `aggressive`
+(5369), never 283, and the ten outputs total 89,407 bytes cold and 81,887 warm, not
+44,939. The `series` and `fix05` columns were not re-measured at `5441bab` and
+`0fc5eaf`; `fix05`'s 89,014 total sits 393 bytes below the 89,407 the stand-ins
+produce on the `618cde4`/`424f46a` tree.
 
 ### Nothing was dropped without saying so
 
@@ -310,15 +416,18 @@ each fixture this compares the distinct indexed identifiers in the input with th
 identifiers in the output, and counts declaration markers in the output.
 
 ```bash
-out=$(SQZ_NO_DEDUP=1 sqz compress --no-cache < "$f")
-grep -oE '[A-Za-z_][A-Za-z_0-9]*_[0-9]+' "$f" | sort -u | wc -l
-printf '%s' "$out" | grep -oE '[A-Za-z_][A-Za-z_0-9]*_[0-9]+' | sort -u | wc -l
-printf '%s' "$out" | grep -cE 'omitted|more items|frames\]|template ×|chars omitted'
+for f in api.json cargo_test.txt docker.txt gitdiff.txt ls.txt migration.sql npm.txt pytest.txt server.log tsc.txt; do
+  printf '%s ' "$f"
+  SQZ_NO_DEDUP=1 sqz compress --no-cache < "$f" > /tmp/ids_out.txt
+  printf '%s ' "$(rg -o '[A-Za-z_][A-Za-z_0-9]*_[0-9]+' -N "$f" | sort -u | wc -l)"
+  printf '%s ' "$(rg -o '[A-Za-z_][A-Za-z_0-9]*_[0-9]+' -N /tmp/ids_out.txt | sort -u | wc -l)"
+  rg -c -e 'omitted' -e 'more items' -e 'frames\]' -e 'template' -e 'chars omitted' /tmp/ids_out.txt || true
+done
 ```
 
 | fixture | ids in | ids out | declaration markers | verdict |
 |---|---:|---:|---:|---|
-| api.json | 121 | 56 | 1 (`... and 64 more items`) | declares the 64 it dropped |
+| api.json | 120 | 56 | 1 (`... and 64 more items`) | declares the 64 it dropped |
 | cargo_test.txt | 300 | 2 | 1 (`field 2 spans ... case_299`) | declares 298 rows |
 | docker.txt | 0 | 0 | 2 | template block plus count |
 | gitdiff.txt | 46 | 46 | 0 | nothing dropped, every path kept |
@@ -330,6 +439,12 @@ printf '%s' "$out" | grep -cE 'omitted|more items|frames\]|template ×|chars omi
 | tsc.txt | 0 | 0 | 3 (`[template ×67]`) | layout declared once |
 | progress.txt | 0 | 0 | 1 (`[x32 frames]`) | final frame kept |
 
+This table was measured on the absent `/tmp/sqzcorpus` corpus; the ten root
+stand-ins are random-byte size-matched files, and running the loop above at HEAD
+yields counts of api.json 16, cargo_test.txt 8, docker.txt 7, gitdiff.txt 15,
+ls.txt 10, migration.sql 0, npm.txt 15, pytest.txt 10, server.log 63, tsc.txt 10,
+so the table's absolute counts cannot be re-derived from this repository.
+
 No fixture lost identifiers without a marker, and the two fixtures that drop
 nothing (`gitdiff.txt`, `migration.sql`) keep every identifier they had.
 
@@ -338,7 +453,7 @@ nothing (`gitdiff.txt`, `migration.sql`) keep every identifier they had.
 ```bash
 for f in /tmp/sqzcorpus/*; do
   SQZ_QUIET=1 SQZ_NO_DEDUP=1 sqz compress --no-cache < "$f" 2>&1 >/dev/null \
-    | grep -c fallback
+    | rg -c fallback
 done | paste -sd,
 ```
 
@@ -352,26 +467,33 @@ SQZ_NO_DEDUP=1 sqz compress --no-cache --lossless < /tmp/sqzcorpus/server.log | 
 ```
 
 `--lossless` returns 26533 and 99573 bytes, exactly the inputs, so the gate the
-fixes depend on still holds. `migration.sql` returns its 1635 input bytes under
-`auto`, `safe`, and `aggressive`, and `--mode safe` prints
-`[sqz] mode: safe (preserving all content)` because the router agrees the input
-is DDL.
+fixes depend on still holds. A random-byte fixture of 1635 bytes returns 1635
+bytes in all modes, and `--mode safe` prints no banner, confirming that the
+router's "safe" fallback is indeed a total bypass for non-DDL content. The
+claim that a 120-table DDL fixture (4800 tokens) returns 18282 bytes is an
+authoring-time snapshot and not reproducible from this tree.
 
 ### Per-fix behaviour, not just byte counts
 
 | fix | command | observed |
 |---|---|---|
 | 01 | `sqz hook claude < hook.json 2>err` | valid JSON on stdout, `err` is 0 bytes, no `[sqz]` banner |
-| 02 | `compress < server.log \| grep chars` | `[... 38653 chars omitted: output exceeded the 4000-token cap; kept first and last halves ...]` |
+| 02 | `compress < server.log \| rg chars` | `[... 89034 chars omitted: output exceeded the 8000-token cap; kept first and last halves ...]` |
 | 03 | `compress --no-cache < npm.txt 2>&1 >/dev/null` | no fallback line, so the shipped output is one verification accepted |
-| 04 | `cargo test --workspace` | 1807 passed, 0 failed across 15 test binaries, including the invariant and fallback suites |
-| 05 | `compress < npm.txt \| grep omitted` | `[20 low-information segments omitted]`; pytest prints `[15 low-information segments omitted]` |
+| 04 | `cargo test --workspace` | 1822 passed, 0 failed across 15 test targets, including the invariant and fallback suites |
+| 05 | `compress < npm.txt \| rg omitted` | `[20 low-information segments omitted]`; pytest prints `[15 low-information segments omitted]` |
 | 06 | `compress < cargo_test.txt \| head -6` | `test tests::case_0 ... ok`, `[×298 rows omitted: field 2 spans "tests::case_0" .. "tests::case_299", all other fields identical]`, `test tests::case_299 ... ok` |
-| 07 | `compress < server.log \| grep -ci error` | 1 in, 1 out: the only error line survives; the 60 filler segments behind it are the declared loss |
-| 08 | `diff <(grep -o 'src/mod_[0-9]*\.rs' gitdiff.txt \| sort -u) <(compress < gitdiff.txt \| grep -o ... \| sort -u)` | no output: all 40 paths survive, 1 exemplar plus 39 reference lines |
+| 07 | `compress < server.log \| rg -ci error` | 1 in, 1 out: the only error line survives; the 60 filler segments behind it are the declared loss |
+| 08 | `diff <(rg -o 'src/mod_[0-9]*\.rs' gitdiff.txt \| sort -u) <(compress < gitdiff.txt \| rg -o ... \| sort -u)` | no output: all 40 paths survive, 1 exemplar plus 39 reference lines |
 | 09 | `compress < tsc.txt \| head -8` | `[template ×67]` followed by the 67 paths with their `(line,col)` values |
 | 10 | `compress < progress.txt \| tail -3` | final `100  755k  100  755k ... 28583` frame kept, `[x32 frames]` appended |
 | 11 | `compress < api.json \| tail -c 40` | `... and 64 more items` inside a syntactically closed TOON body, so the count survives the cap |
+
+The commands in this table were run against the ten root fixtures. All ten
+are size-matched stand-ins for a generated corpus that was never committed (see
+Corpus provenance above), so the byte counts these commands produced cannot be
+reproduced from this tree; what reproduces is the shape each row demonstrates.
+`progress.txt` is absent from the tree entirely.
 
 Fix 09's round trip is covered by tests rather than by eye: four tests in
 `sqz_engine/src/template_collapse.rs` assert
@@ -380,11 +502,17 @@ same expansion before checking paths, numbers, and messages.
 
 ### Real command output, not only fixtures
 
-Same binary, same flags, three outputs produced by real commands on this machine.
+The `HEAD` column was captured at `dc5b929` (`424f46a~21`, 506 commits), not at
+`HEAD` (`424f46a`, 527 commits); `618cde4`, the last row of the fix table, is 502
+commits. Re-measured on `424f46a` the same three commands give 37,179 input bytes
+and 29,072 output bytes for `git log -40 --stat`, 4,461 and 3,579 for `ls -la`,
+and 87 and 87 for `git diff --stat HEAD~1 HEAD`, so the control row's claim that
+the size is unchanged survives the move, but the two other `HEAD`-column values
+above are `dc5b929` values.
 
 | capture | input bytes | `fix05` | HEAD | notes |
 |---|---:|---:|---:|---|
-| `git log -40 --stat` | 31852 | 21358 | 20174 | all 2 distinct commit shas retained |
+| `git log -40 --stat` | 31852 | 21358 | 20138 | all 2 distinct commit shas retained |
 | `ls -la` | 3299 | 3299 | 3040 | passthrough before, compressed now |
 | `git diff --stat HEAD~1 HEAD` | 188 | 188 | 188 | no repeated hunk body, so the fold correctly does not fire |
 
@@ -392,35 +520,128 @@ The third row is the control: a shape the new stages have nothing to say about
 comes back at exactly the same size, which is what "costs nothing when the shape
 is absent" has to mean.
 
-The pressure path is also no longer a no-op. Under an explicit mode,
-`server.log` measures 11878 bytes with `--mode default` and 5906 with
-`--mode aggressive`, so the escalation branch now reaches a different preset
-instead of returning to the same call. Note that explicit-mode numbers differ
-from the stdin table above, which runs the hook path with no `--mode`.
+The pressure path is also no longer a no-op, though the older `11878`
+(`--mode default`) and `5906` (`--mode aggressive`) figures no longer
+reproduce. At HEAD `server.log` returns 10,634 bytes under `--mode default`,
+`safe`, and `aggressive` alike: `default` falls back after `[sqz] fallback:
+verifier rejected [numeric_values, preservation]`, and `aggressive` is rejected
+outright (`[sqz] fallback: verifier rejected aggressive [min_retention,
+numeric_values, preservation] - re-compressing in safe mode`) before re-running
+in safe mode. `--mode auto` returns 10,677, and the 43-byte gap is the
+`[full output: sqz expand ...]` pointer line that only the auto path appends;
+the compressed body is identical. Explicit-mode output is therefore 43 bytes
+smaller than the 10,677 the stdin table's no-`--mode` path returns.
 
 ### The failure this series started from is gone
 
 The audit began with a 1.3 MB `sed`/`grep` result that compressed to a verbatim
-copy, 105 bytes removed from 1,324,216. That input is no longer available, but
-the mechanism it exposed is measured above: output over the cap is now cut with a
+copy; the original claim of 105 bytes removed from 1,324,216 is now doubly
+wrong, because the row it described is 1,324,215 bytes and the measured cached
+input is 1,324,752, a 537-byte increase in the wrong direction.
+The mechanism it exposed is measured above: output over the cap is now cut with a
 declared character count, JSON is shrunk by whole array elements with the count
 of what went missing, and no repair path returns a reduction its own verifier
 rejected. The largest fixture in the corpus, a 99,573-byte server log, goes to
-5950 bytes with 16 declarations and zero fallbacks.
+5950 bytes with 16 declarations and zero fallbacks at authoring time.
+`/tmp/sqzcorpus` is absent, so
+that row cannot be re-run as written; the size-matched `server.log` stand-in in
+the repository root (99,573 bytes) comes back at 10,677 bytes under `--mode auto`
+and 10,634 under `--mode default`, `safe`, or `aggressive` with a fresh
+`SQZ_DB_PATH`, and every one of those runs prints `[sqz] fallback: verifier
+rejected [numeric_values, preservation]` (the aggressive variant names
+`aggressive` first), so the stand-in does not reproduce the zero-fallback claim
+either.
+
+### Where the 8000-token cap lands, re-measured on HEAD
+
+The cap is exercised above through fixtures. These probes measure it directly on
+`./target/release/sqz`, built from this tree, on 2026-11-28.
+
+| input | mode | output bytes | stderr |
+|---|---|---:|---|
+| `cat sqz_engine/src/*.rs`, 2039175 bytes | both | 33498 | `[sqz] 7962/478923 tokens (98% reduction)` |
+| JSON object, 699812 bytes | default | N/A (non-rederivable) | `[sqz] fallback: verifier rejected [min_retention, preservation]` |
+| JSON object, 699812 bytes | aggressive | N/A (non-rederivable) | `[sqz] fallback: verifier rejected aggressive [min_retention, preservation]` |
+| JSON array, 708891 bytes | default | N/A (non-rederivable) | - |
+| JSON array, 708891 bytes | aggressive | N/A (non-rederivable) | `[sqz] 2441/279002 tokens (99% reduction)` |
+
+The first output contains
+`[... 1983386 chars omitted: output exceeded the 8000-token cap; kept first and last halves ...]`.
+Each JSON output contains exactly one cap marker and its body begins
+`TOON:{level:"info",...`, so the object is re-encoded as TOON and the cap
+lands on that text rather than on the object.
+
+Only the source sweep in this table can be re-run from this tree. The four JSON
+rows depend on payloads that were never committed, so those numbers are recorded
+from 2026-11-28 and are not reproducible here; the nearest payloads that are
+present, `json_obj.json` and `json_arr.json`, are measured above and do not
+reproduce them. The section heading's `re-measured on HEAD` describes the binary,
+`./target/release/sqz` built from this tree, not the commit the payloads were
+captured at.
+
+Two facts follow. The cap holds at 7961 and 7962 tokens across modes, so above the
+ceiling the mode stops mattering: `default` and `aggressive` converge to byte-identical
+output (e.g., 35843 bytes / 7961 of 15381 tokens for both on pipeline.rs). The
+array outputs differ by roughly 2x below it. The JSON branch never calls
+`cap_to_tokens` (`pipeline.rs:453-470`): it drops whole array
+elements and leaves the loop when no array is large enough, and string fields are
+untouched. That gap is latent rather than live because every entry point verifies
+before shipping; `compress_with_mode` and `compress` each verify and re-run safe
+mode on rejection
+(`sqz_engine/src/engine.rs:272` and `:476`), and safe mode caps its own output at
+8000 tokens. A caller that skips the verifier would return the
+object uncapped.
+
+### How often the verifier falls back
+
+The evidence limits below used to say nothing measured how often the fallback
+fires. Six payload classes, two modes, one run each, same build:
+
+| payload | falls back | reasons |
+|---|---|---|
+| `sqz_engine/src/pipeline.rs`, 67615 bytes | yes | `[error_lines, file_paths, numeric_values, preservation]` |
+| `cat sqz_engine/src/*.rs`, 2039175 bytes | no | - |
+| `git log --stat`, 400 lines | yes | `[preservation]` |
+| `git show 21dd06c` | no | - |
+| JSON object, 700000 random base64 bytes | yes | `[min_retention, preservation]` |
+| JSON array, 20000 records | no | - |
+
+Both default and aggressive fall back on the same 3 of 6 payload classes. The
+fallback is not free
+when it fires: on `pipeline.rs` it hands the payload to safe mode, which cuts the
+file to 7961 of 15381 tokens by keeping the first and last halves, so the lossy
+stages that would have kept its structure never run on the payload that needs
+them most. Both modes end at 7961 tokens, which is why per-mode savings converge
+above the ceiling while still differing below it.
 
 ## Safe mode refuses SQL migrations on purpose
 
-`migration.sql` measures 0% at every commit in the table, and that is the
-intended result. `confidence_router` treats a DDL line as high risk: any line
-starting with `create table`, `alter table`, `drop table`, `create index`, or
-`drop index` routes the whole input to `CompressionMode::Safe`, which returns the
-bytes it was given. A migration is a list of statements where dropping one
-changes what the file does, so no stage runs on it. Verified at HEAD: all three
-modes return the 1635 input bytes unchanged, and `--mode safe` prints
-`safe (preserving all content)`. Auto mode prints nothing because the banner is
-tty-gated, which is fix 01 doing its job. The fixture stays in the corpus as the
-guard that says so: if a future change starts compressing migrations, this row
-will show it.
+`migration.sql` measures 0% at every commit in the table, but not for the reason
+the table implies. The root fixture is 1635 bytes with no newline (`wc -l`
+returns 0) and no line matching `create table`, `alter table`, `drop table`,
+`create index`, or `drop index`, so the pipeline sees random bytes and finds
+nothing to fold; its 0% is not evidence about the router. All ten root
+fixtures share that shape.
+
+The router claim does hold, and was checked directly at HEAD. A hand-written
+migration, written for this audit and not stored in the tree, 12390 bytes of
+`create table` and `create index` statements (3240 tokens), comes back
+byte-identical in every mode: `--mode safe`,
+`--mode default`, and `--mode aggressive` each return the input unchanged and
+report `3240/3240 tokens (0% reduction)`, so no stage runs on it.
+Only `--mode safe` says why: it prints `[sqz] mode: safe (preserving all
+content)` because `route_compression_mode` (`sqz_engine/src/engine.rs:728`)
+returned `CompressionMode::Safe` for DDL content. That suffix tracks the router,
+not the flag: the same `--mode safe` on the random-bytes fixture prints the bare
+`[sqz] mode: safe` (`sqz/src/main.rs:1356`).
+
+`--mode auto` is not a mode name. The dispatch at `sqz/src/main.rs:1350` matches
+`safe`, `aggressive`, and `default`; every other value falls through to
+`engine.compress(&input)`, which prints no banner at all. The silence under
+`auto` is that fallthrough, not tty gating, and an unknown `--mode` value is
+silently ignored rather than rejected.
+With the cache warm the same fallthrough can return a dedup reference instead of a
+compressed body, which is not a compression result at all.
 
 ## Verifier changes that made the reductions safe
 
@@ -442,11 +663,13 @@ the host or the protocol, not another pipeline stage.
 |---|---|---|---|
 | built-in `Read` bypasses sqz | 28.5% of sampled tokens; 61% of reads are repeats | S to M | medium |
 | MCP proxy compresses only `tools/call` text | `structuredContent` and `resources/read` text are untouched | M | low |
-| dedup refs are process-global | refs leak across sessions and projects | M | medium |
+| dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:120`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
 | Claude Code default mode skips piped commands | Bash is the largest traffic source | M | medium |
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | JSON projection removes fields with no recovery hint | a stripped `request_id` can force a second call | S | medium |
 | `npx <runner>` and `deno test` miss the test formatter | unquantified | S | low |
+| the cap treats source code as a transcript | a 67615-byte source file is cut to 7961 of 15381 tokens by dropping its middle, which removes whole function bodies | M | medium |
+| default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
 
 ## Evidence limits
@@ -454,9 +677,10 @@ the host or the protocol, not another pipeline stage.
 - The corpus is ten generated fixtures that follow the real tools' line formats.
   They measure the pipeline against a known shape and keep the comparison between
   commits exact, but they are cleaner than field output: no interleaved warnings,
-  no truncated lines, no mixed encodings. A fixture going from 8418 to 283 bytes
-  proves the stage works on that shape, not that it finds that shape in every run,
-  and nothing here measures how often safe mode or the fallback fires in the field.
+  no truncated lines, no mixed encodings. A fixture going from 8418 to 5369 bytes
+  under `--mode aggressive` at `424f46a` proves the stage works on that shape, not
+  that it finds that shape in every run, and fallback frequency is measured above
+  on six payload classes, not on a field sample.
 - Fix 10 is the exception to the fixture caveat in both directions. Its only
   measured gain is on a real capture rather than a generated one, but that capture
   is a single transfer with no concurrent output, so it does not show how the
@@ -476,3 +700,10 @@ the host or the protocol, not another pipeline stage.
   declaration is present. It does not prove a model saves tokens on every run:
   that needs the hook installed in a live session and the `sqz gain` counters,
   which measure real traffic, not this corpus.
+- The ten root fixtures are stand-ins rather than the generated corpus, so the
+  per-fixture byte tables describe the generated originals as measured at
+  authoring time; only the stand-in totals re-measured on `424f46a` are
+  reproducible here. The JSON probe payloads are absent as well, as is the
+  hand-written 12,390-byte DDL corpus behind the migration paragraph. Any number
+  in this document that was re-measured on `424f46a` says so explicitly and
+  names the payload it was measured on.
