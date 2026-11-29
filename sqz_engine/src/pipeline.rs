@@ -467,9 +467,15 @@ impl CompressionPipeline {
                         stages_applied.push("array_cap".to_owned());
                     }
                 }
-            } else if let Some(capped) = size_cap::cap_to_tokens(&data, max_tokens, |s| self.count_tokens(s, preset)) {
-                data = capped;
-                stages_applied.push("size_cap".to_owned());
+            } else if !is_code {
+                // Source code is not a transcript: a head/tail slice deletes
+                // whole function bodies, and the agent cannot recover them
+                // from context afterwards. Leave oversized code intact and
+                // let the caller decide; only non-code pays the cap.
+                if let Some(capped) = size_cap::cap_to_tokens(&data, max_tokens, |s| self.count_tokens(s, preset)) {
+                    data = capped;
+                    stages_applied.push("size_cap".to_owned());
+                }
             }
         }
 
@@ -1049,6 +1055,38 @@ mod tests {
 
         let status = "On branch main\n\nChanges not staged for commit:\n\tmodified:   README.md\n\tmodified:   src/lib.rs\n\nUntracked files:\n\tnotes.txt\n";
         assert!(!looks_like_code(status));
+    }
+
+    #[test]
+    fn source_code_is_never_head_tail_capped() {
+        let pipeline = CompressionPipeline::new(&default_preset());
+        let preset = default_preset();
+        let mut code = String::from(
+            "from dataclasses import dataclass\n\nfrom .errors import RefundError\nfrom .gateway import Gateway\n\n\n@dataclass\nclass RefundService:\n    gateway: Gateway\n\n",
+        );
+        for i in 0..600 {
+            code.push_str(&format!(
+                "    def method_{i}(self, charge: Charge, amount_cents: int) -> Refund:\n        if amount_cents <= 0:\n            raise RefundError(\"invalid refund amount\")\n        refund = self.gateway.refund(charge.id, amount_cents)\n        self.ledger.record(refund)\n        return refund\n\n"
+            ));
+        }
+        assert!(code.len() > 120_000, "fixture must exceed the token cap");
+        assert!(looks_like_code(&code));
+        let result = pipeline.compress(&code, &ctx(), &preset).unwrap();
+        assert!(
+            !result.stages_applied.iter().any(|s| s == "size_cap"),
+            "size_cap ran on source code: {:?}", result.stages_applied
+        );
+        assert!(result.data.contains("def method_300"), "middle of the file was dropped");
+        assert!(result.data.contains("def method_599"));
+
+        // Control: a log of similar size still gets cut down.
+        let mut log = String::new();
+        for i in 0..12_000 {
+            log.push_str(&format!("2026-09-14T10:22:{:02}Z INFO  GET /healthz 200 1ms\n", i % 60));
+        }
+        assert!(!looks_like_code(&log));
+        let result = pipeline.compress(&log, &ctx(), &preset).unwrap();
+        assert!(result.data.len() < log.len(), "non-code should still shrink");
     }
 
     #[test]
