@@ -1,0 +1,28 @@
+diff --git a/src/main.rs b/src/main.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,5 +1,5 @@
+ fn main() {
+     println!("Hello, world!");
+-    println!("This is a test");
++    println!("This is an updated test");
+ }
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 2b3c4d5..6e7f8a9 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,10 +1,10 @@
+ pub fn hello() -> String {
+     "Hello from lib".to_string()
+ }
+-pub fn goodbye() -> String {
+-    "Goodbye from lib".to_string()
+-}
++pub fn goodbye() -> String {
++    "Goodbye from lib".to_string()
++}
+ pub fn greet(name: &str) -> String {
+     format!("Hello, {}!", name)
+ }

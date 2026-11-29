@@ -1,0 +1,27 @@
+Sending build context to Docker daemon  24.58kB
+Step 1/7 : FROM rust:1.60-slim
+ ---> 1a2b3c4d5e6f
+Step 2/7 : WORKDIR /app
+ ---> Using cache
+ ---> 2b3c4d5e6f78
+Step 3/7 : COPY . .
+ ---> Using cache
+ ---> 3c4d5e6f7890
+Step 4/7 : RUN cargo build --release
+ ---> Running in abcdef123456
+   Compiling serde_json v1.0.85
+   Compiling serde v1.0.136
+   Compiling sqz v0.1.0 (/app)
+    Finished release build
+ ---> Using cache
+ ---> 4d5e6f789012
+Step 5/7 : FROM debian:bullseye-slim
+ ---> 5e6f78901234
+Step 6/7 : COPY --from=0 /app/target/release/sqz /usr/local/bin/sqz
+ ---> Using cache
+ ---> 6f7890123456
+Step 7/7 : CMD ["sqz"]
+ ---> Using cache
+ ---> 789012345678
+Successfully built abcdef123456
+Successfully tagged sqz:latest

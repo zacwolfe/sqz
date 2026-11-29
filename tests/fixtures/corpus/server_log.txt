@@ -1,0 +1,15 @@
+2023-10-15T14:30:00.123Z INFO  Starting server on port 8080
+2023-10-15T14:30:00.125Z INFO  Listening for connections
+2023-10-15T14:30:00.130Z DEBUG Request from client 192.168.1.100
+2023-10-15T14:30:00.135Z INFO  Processing user authentication
+2023-10-15T14:30:00.140Z DEBUG Database query completed in 2ms
+2023-10-15T14:30:00.145Z INFO  User authenticated successfully
+2023-10-15T14:30:00.150Z DEBUG Request from client 192.168.1.101
+2023-10-15T14:30:00.155Z INFO  Processing data request
+2023-10-15T14:30:00.160Z DEBUG Cache hit for user data
+2023-10-15T14:30:00.165Z INFO  Data returned successfully
+2023-10-15T14:30:00.170Z DEBUG Request from client 192.168.1.102
+2023-10-15T14:30:00.175Z INFO  Processing error case
+2023-10-15T14:30:00.180Z WARN  Invalid API key provided
+2023-10-15T14:30:00.185Z ERROR  Authentication failed for user
+2023-10-15T14:30:00.190Z INFO  Server shutting down gracefully

@@ -1,0 +1,12 @@
+============================= test session starts =============================
+platform darwin -- Python 3.9.7, pytest-6.2.5, py-1.10.0, pluggy-0.13.1
+rootdir: /Users/user/project
+collected 5 items
+
+test_module.py::test_user_creation PASSED
+test_module.py::test_user_retrieval PASSED
+test_module.py::test_user_update PASSED
+test_module.py::test_user_deletion PASSED
+test_module.py::test_auth_success PASSED
+
+============================== 5 passed in 0.12s ==============================

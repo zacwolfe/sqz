@@ -1,0 +1,14 @@
+Compiling TypeScript files...
+src/main.ts:12:5 - error TS2322: Type 'string' is not assignable to type 'number'.
+  12 |     const result: number = 'invalid';
+       |     ~~~~~~
+       |     Type 'string' is not assignable to type 'number'.
+
+src/other.ts:25:10 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  25 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+Found 2 errors. Compilation failed.
+
+TypeScript compilation failed with 2 errors.

@@ -1,0 +1,88 @@
+{
+  "version": "1.0",
+  "endpoints": [
+    {
+      "path": "/users",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": [
+          {
+            "id": 0,
+            "name": "User0"
+          },
+          {
+            "id": 1,
+            "name": "User1"
+          },
+          {
+            "id": 2,
+            "name": "User2"
+          },
+          {
+            "id": 3,
+            "name": "User3"
+          },
+          {
+            "id": 4,
+            "name": "User4"
+          },
+          {
+            "id": 5,
+            "name": "User5"
+          },
+          {
+            "id": 6,
+            "name": "User6"
+          },
+          {
+            "id": 7,
+            "name": "User7"
+          },
+          {
+            "id": 8,
+            "name": "User8"
+          },
+          {
+            "id": 9,
+            "name": "User9"
+          }
+        ]
+      }
+    },
+    {
+      "path": "/users",
+      "method": "POST",
+      "response": {
+        "status": 201,
+        "data": {
+          "id": 10,
+          "name": "NewUser"
+        }
+      }
+    },
+    {
+      "path": "/users/10",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 10,
+          "name": "UpdatedUser"
+        }
+      }
+    },
+    {
+      "path": "/users/10",
+      "method": "DELETE",
+      "response": {
+        "status": 204
+      }
+    }
+  ],
+  "metadata": {
+    "timestamp": "2023-10-15T10:30:00Z",
+    "version": "1.2.0",
+    "description": "User management API specification with multiple endpoints and comprehensive response schemas."
+  }
+}

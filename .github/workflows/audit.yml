@@ -1,0 +1,51 @@
+name: Audit
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Cache Cargo
+        uses: actions/cache@v3
+        with:
+          path: ~/.cargo
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache Target
+        uses: actions/cache@v3
+        with:
+          path: target
+          key: ${{ runner.os }}-target-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run transcript self-test
+        run: |
+          python3 -I scripts/audit/transcripts.py --self-test
+
+      - name: Generate corpus fixtures
+        run: |
+          python3 -I scripts/audit/gen_corpus.py
+
+      - name: Verify corpus determinism
+        run: |
+          python3 -I scripts/audit/gen_corpus.py
+          git diff --exit-code tests/fixtures/corpus/
+
+      - name: Build sqz
+        run: |
+          cargo build -p sqz-cli --offline > /tmp/build.log 2>&1
+          echo "build exit=$?" | tail -1
+
+      - name: Run corpus audit
+        run: |
+          SQZ_BIN=$PWD/target/debug/sqz sh scripts/audit/corpus.sh
