@@ -46,6 +46,10 @@ pub struct ProjectionConfig {
     /// Master switch. When false, `project_json` returns the input
     /// unchanged and reports zero savings. Default: true.
     pub enabled: bool,
+    /// Name the removed fields in a `_sqz_omitted` marker on the root
+    /// object, so a caller can re-request what projection dropped instead
+    /// of guessing why a value vanished. Default: true.
+    pub hint_omitted_fields: bool,
 }
 
 impl Default for ProjectionConfig {
@@ -65,6 +69,7 @@ impl Default for ProjectionConfig {
             strip_empty: true,
             dedup_timestamps: false,
             enabled: true,
+            hint_omitted_fields: true,
         }
     }
 }
@@ -79,6 +84,7 @@ impl ProjectionConfig {
     /// - `SQZ_JSON_MAX_DEPTH=12` — depth at which that truncation kicks in.
     /// - `SQZ_NO_JSON=1` — disable JSON projection entirely (off by default).
     /// - `SQZ_DEDUP_TIMESTAMPS=1` — enable timestamp deduplication (off by default).
+    /// - `SQZ_NO_JSON_HINT=1` — keep the `_sqz_omitted` recovery hint off.
     ///
     /// Unset or unparseable vars leave the field untouched.
     pub fn with_env_overrides(mut self) -> Self {
@@ -93,6 +99,10 @@ impl ProjectionConfig {
         // Disable projection entirely via SQZ_NO_JSON
         if let Ok(v) = std::env::var("SQZ_NO_JSON") {
             self.enabled = !parse_truthy(&v);
+        }
+        // Keep the recovery hint off via SQZ_NO_JSON_HINT
+        if let Ok(v) = std::env::var("SQZ_NO_JSON_HINT") {
+            self.hint_omitted_fields = !parse_truthy(&v);
         }
         // Enable timestamp deduplication via SQZ_DEDUP_TIMESTAMPS
         if let Ok(v) = std::env::var("SQZ_DEDUP_TIMESTAMPS") {
@@ -142,8 +152,10 @@ pub fn project_json(input: &str, config: &ProjectionConfig) -> Result<Projection
 
     let original_tokens = estimate_tokens(input);
     let mut fields_removed = 0;
+    let mut omitted_names: Vec<String> = Vec::new();
 
-    project_value(&mut value, config, 0, &mut fields_removed);
+    project_value(&mut value, config, 0, &mut fields_removed, &mut omitted_names);
+    note_omitted_fields(&mut value, &omitted_names, fields_removed, config);
 
     let projected = serde_json::to_string(&value)
         .unwrap_or_else(|_| input.to_string());
@@ -173,6 +185,7 @@ fn project_value(
     config: &ProjectionConfig,
     depth: usize,
     removed: &mut usize,
+    omitted: &mut Vec<String>,
 ) {
     match value {
         serde_json::Value::Object(map) => {
@@ -200,6 +213,9 @@ fn project_value(
 
             for key in &keys_to_remove {
                 map.remove(key);
+                if !omitted.iter().any(|seen| seen == key) {
+                    omitted.push(key.clone());
+                }
                 *removed += 1;
             }
 
@@ -212,6 +228,9 @@ fn project_value(
                     .collect();
                 for key in &empty_keys {
                     map.remove(key);
+                    if !omitted.iter().any(|seen| seen == key) {
+                        omitted.push(key.clone());
+                    }
                     *removed += 1;
                 }
             }
@@ -224,12 +243,12 @@ fn project_value(
 
             // Recurse into remaining values
             for v in map.values_mut() {
-                project_value(v, config, depth + 1, removed);
+                project_value(v, config, depth + 1, removed, omitted);
             }
         }
         serde_json::Value::Array(arr) => {
             for item in arr.iter_mut() {
-                project_value(item, config, depth + 1, removed);
+                project_value(item, config, depth + 1, removed, omitted);
             }
         }
         _ => {}
