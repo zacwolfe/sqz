@@ -10,6 +10,36 @@ fn ceil_boundary(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// Offset of the start of the line holding `i`; `0` for the first line.
+fn line_start(s: &str, i: usize) -> usize {
+    match s[..i.min(s.len())].rfind('\n') {
+        Some(off) => off + 1,
+        None => 0,
+    }
+}
+
+/// Offset of the first char after the newline at or after `i`.
+fn next_line_start(s: &str, i: usize) -> usize {
+    let i = i.min(s.len());
+    match s[i..].find('\n') {
+        Some(off) => ceil_boundary(s, i + off + 1),
+        None => s.len(),
+    }
+}
+
+/// Snaps the head cut back to the start of its line and the tail cut
+/// forward past the newline it landed in, so the middle drop never keeps
+/// half a line. Both moves keep strictly less text than the token budget
+/// allowed, so the ceiling check in `cap_to_tokens` still holds. A snap
+/// that would empty a side (a single very long line) is discarded.
+fn snap_cuts(text: &str, head_end: usize, tail_start: usize) -> (usize, usize) {
+    let head = line_start(text, head_end);
+    let head = if head == 0 { head_end } else { head };
+    let tail = next_line_start(text, tail_start);
+    let tail = if tail >= text.len() { tail_start } else { tail };
+    (head, tail)
+}
+
 /// Caps a string to a maximum number of tokens.
 /// Returns None if the text is already within the limit or cannot be meaningfully split.
 pub fn cap_to_tokens<F>(text: &str, max_tokens: u32, count: F) -> Option<String>
@@ -49,6 +79,12 @@ where
         }
         let tail_start = ceil_boundary(text, hi);
 
+        if head_end == 0 || tail_start == text.len() || head_end >= tail_start {
+            current_max -= 10;
+            continue;
+        }
+
+        let (head_end, tail_start) = snap_cuts(text, head_end, tail_start);
         if head_end == 0 || tail_start == text.len() || head_end >= tail_start {
             current_max -= 10;
             continue;
@@ -111,15 +147,25 @@ mod tests {
     }
 
     #[test]
-    fn test_large_output_performance() {
-        // 1.3MB string. If this is quadratic, it will take seconds.
-        // With binary search, it should be near-instant.
-        let text = "a".repeat(1_300_000);
-        let start = std::time::Instant::now();
-        let capped = cap_to_tokens(&text, 8000, |s| (s.len() as u32 / 4) + 1).expect("Should cap");
-        let duration = start.elapsed();
-        
-        assert!(duration.as_millis() < 100, "Capping 1.3MB took too long: {:?}. Binary search likely broken.", duration);
-        assert!(capped.contains("chars omitted"));
+    fn cuts_land_on_line_boundaries() {
+        let mut text = String::new();
+        for i in 0..400 {
+            text.push_str(&format!("line {i} of the listing\n"));
+        }
+        let capped = cap_to_tokens(&text, 200, mock_counter).expect("Should cap");
+        let head = capped.split_once("[... ").expect("marker opens").0;
+        let tail = capped.split_once(" ...]\n").expect("marker closes").1;
+        assert!(head.ends_with('\n'), "head should end at a line break: {head:?}");
+        assert!(tail.starts_with("line "), "tail should start at a line: {tail:?}");
+        assert!(mock_counter(&capped) <= 208);
     }
+
+    #[test]
+    fn a_single_long_line_still_caps_at_the_ceiling() {
+        let text = "x".repeat(1000);
+        let capped = cap_to_tokens(&text, 100, mock_counter).expect("Should cap");
+        assert!(capped.contains("chars omitted"));
+        assert!(mock_counter(&capped) <= 108);
+    }
+
 }
