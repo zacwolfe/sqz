@@ -18,12 +18,14 @@ absolutes.
 | source | tokens | share | calls | avg per call | sqz can reach it? |
 |---|---:|---:|---:|---:|---|
 | `Bash` | 4,514,780 | 54.3% | 17,247 | 261 | yes, through the hook |
-| built-in `Read` | 2,370,645 | 28.5% | 1,786 | 1,327 | no, it bypasses sqz |
+| built-in `Read` | 2,370,645 | 28.5% | 1,786 | 1,327 | yes, through the hook's `updatedToolOutput` |
 | other MCP servers | 1,358,809 | 16.3% | n/a | n/a | not unless proxied |
 | sqz's own MCP tools | 69,139 | 0.8% | n/a | n/a | already compressed |
 
-The 28.5% versus 0.8% split is the main coverage problem. `sqz_read_file` exists
-to capture `Read` traffic and is handling almost none of it.
+The 28.5% versus 0.8% split was the main coverage problem. `sqz_read_file` never
+captured it, so the PostToolUse hook now rewrites the `Read` result itself. The
+reply replaces `file.content` and leaves the rest of the payload alone, because
+that bookkeeping is what Claude Code's edit tracking reads.
 
 `Read` traffic also repeats heavily: 1,784 calls touched 692 unique paths, so 61%
 were repeat reads. First reads were 1,013,453 tokens and repeat reads 1,336,753.
@@ -139,6 +141,7 @@ same way. A fixture not listed did not move.
 | 09 | `1bfdc74` | tsc 13423 -> 4945, server 11446 -> 5950 |
 | 10 | `8347ef4` | none of the ten; a real `curl` capture went 2687 -> 250 |
 | 11 | `618cde4` | api 9139 -> 7267 |
+| 12 | `93308d2` | none of the ten; a `Read` result is file content, not command output |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
 `pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
@@ -335,6 +338,28 @@ base64 `data` value head/tail sliced at the 8000-token cap instead of reduced.
 The array never falls back: it shrinks inside the JSON branch itself to 115 bytes
 in both modes, collapsing
 its 20,000 rows to a single `[×19999 rows omitted: field 1 spans ...]` fold.
+
+### 12 A `Read` result is compressed in place
+
+Bash was only half the reachable traffic. The PreToolUse rewrite cannot reach a
+`Read`, but Claude Code's `PostToolUse` hook may return `updatedToolOutput`, so
+`sqz hook claude-post` compresses a read as well. The engine names the payload it
+received (`PostToolUseBody`, `c8910d5`) and the CLI writes back one field:
+`file.content`. `filePath`, `numLines`, `startLine`, `totalLines` and the outer
+`type` survive byte for byte, because that bookkeeping is what Claude Code uses
+to follow edits, and a hook that rewrote it would corrupt the session. Two tests
+in `sqz/src/post_hook.rs` pin the write-back to that one field.
+
+A saving still has to clear 16 tokens, and the hook still never answers with a
+`§ref` (`c2a887c`): a read is content the model has to see literally, so L1 and
+L2 dedup stay off for file content exactly as they do for command output. That
+leaves the 61% of reads that repeat paying full price, and the 1.32M-token upper
+bound above untouched by this fix. What it does recover is the tail of reads big
+enough to hit the cap, plus whatever the pipeline folds in source text. Neither
+is measured on a real transcript here, because the corpus is gone. Installs that
+predate the fix also need one `sqz init` run: the PostToolUse matcher moves from
+`Bash` to `Bash|Read`, and `dbed16e` proves a stale entry is replaced rather than
+duplicated.
 
 ## Evidence the fixes are working
 
