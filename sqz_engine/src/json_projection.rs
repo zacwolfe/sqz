@@ -16,6 +16,11 @@
 
 use crate::error::Result;
 
+/// Parse a string as a truthy value, supporting common formats like "1", "true", "yes", "on".
+fn parse_truthy(value: &str) -> bool {
+    matches!(value.trim(), "1" | "true" | "yes" | "on")
+}
+
 /// Configuration for JSON projection.
 #[derive(Debug, Clone)]
 pub struct ProjectionConfig {
@@ -34,9 +39,13 @@ pub struct ProjectionConfig {
     pub summarize_deep: bool,
     /// Remove empty arrays and objects. Default: true.
     pub strip_empty: bool,
-    /// Keep one timestamp per calendar day per object. Default: false,
-    /// since `closed_at` on the day an issue opened still matters.
+    /// Deduplicate timestamp fields that have the same date (e.g., created_at, updated_at).
+    /// Only keeps the first one if multiple fields with the same date prefix.
+    /// Default: false.
     pub dedup_timestamps: bool,
+    /// Master switch. When false, `project_json` returns the input
+    /// unchanged and reports zero savings. Default: true.
+    pub enabled: bool,
 }
 
 impl Default for ProjectionConfig {
@@ -55,6 +64,7 @@ impl Default for ProjectionConfig {
             summarize_deep: false,
             strip_empty: true,
             dedup_timestamps: false,
+            enabled: true,
         }
     }
 }
@@ -67,16 +77,26 @@ impl ProjectionConfig {
     /// - `SQZ_JSON_SUMMARIZE_DEEP=1` — opt back into the lossy
     ///   `{...N keys}` truncation of deeply nested objects (off by default).
     /// - `SQZ_JSON_MAX_DEPTH=12` — depth at which that truncation kicks in.
+    /// - `SQZ_NO_JSON=1` — disable JSON projection entirely (off by default).
+    /// - `SQZ_DEDUP_TIMESTAMPS=1` — enable timestamp deduplication (off by default).
     ///
     /// Unset or unparseable vars leave the field untouched.
     pub fn with_env_overrides(mut self) -> Self {
         if let Ok(v) = std::env::var("SQZ_JSON_SUMMARIZE_DEEP") {
-            self.summarize_deep = matches!(v.trim(), "1" | "true" | "yes" | "on");
+            self.summarize_deep = parse_truthy(&v);
         }
         if let Ok(v) = std::env::var("SQZ_JSON_MAX_DEPTH") {
             if let Ok(d) = v.trim().parse::<usize>() {
                 self.max_depth = d;
             }
+        }
+        // Disable projection entirely via SQZ_NO_JSON
+        if let Ok(v) = std::env::var("SQZ_NO_JSON") {
+            self.enabled = !parse_truthy(&v);
+        }
+        // Enable timestamp deduplication via SQZ_DEDUP_TIMESTAMPS
+        if let Ok(v) = std::env::var("SQZ_DEDUP_TIMESTAMPS") {
+            self.dedup_timestamps = parse_truthy(&v);
         }
         self
     }
@@ -98,6 +118,16 @@ pub struct ProjectionResult {
 /// Returns the projected JSON and stats, or the original string unchanged
 /// if it's not valid JSON or projection doesn't help.
 pub fn project_json(input: &str, config: &ProjectionConfig) -> Result<ProjectionResult> {
+    // Master kill switch: SQZ_NO_JSON=1 sets `enabled = false`, and a
+    // disabled projection must be a byte-exact passthrough, not a partial one.
+    if !config.enabled {
+        return Ok(ProjectionResult {
+            data: input.to_string(),
+            fields_removed: 0,
+            tokens_saved: 0,
+        });
+    }
+
     let trimmed = input.trim();
     let mut value: serde_json::Value = match serde_json::from_str(trimmed) {
         Ok(v) => v,
@@ -240,8 +270,10 @@ fn is_empty_collection(value: &serde_json::Value) -> bool {
     }
 }
 
-/// Remove redundant timestamp fields. If multiple fields end in `_at` or `_date`
-/// and have the same date prefix (YYYY-MM-DD), keep only the first one.
+/// Remove redundant timestamp fields. If multiple fields end in `_at` or `_date` or `_time` and have the same date prefix (YYYY-MM-DD), keep only the first one.
+///
+/// This feature is disabled by default — set `ProjectionConfig::dedup_timestamps = true` to enable it.
+/// It can also be enabled via the environment variable `SQZ_DEDUP_TIMESTAMPS=1`.
 fn dedup_timestamps(
     map: &mut serde_json::Map<String, serde_json::Value>,
     removed: &mut usize,
@@ -312,6 +344,27 @@ mod tests {
         let result =
             project_json(&serde_json::to_string(&input).unwrap(), &ProjectionConfig::default()).unwrap();
         (serde_json::from_str(&result.data).unwrap(), result.fields_removed)
+    }
+
+    #[test]
+    fn test_disabled_config() {
+        let input = json!({
+            "name": "Alice",
+            "debug_info": "verbose stuff",
+            "etag": "W/\"1\""
+        });
+        let config = ProjectionConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let result = project_json(&serde_json::to_string(&input).unwrap(), &config).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result.data).unwrap();
+        // With enabled=false, the input should be returned unchanged
+        assert_eq!(parsed["name"], "Alice");
+        assert_eq!(parsed["debug_info"], "verbose stuff");
+        assert_eq!(parsed["etag"], "W/\"1\");
+        assert_eq!(result.fields_removed, 0);
+        assert_eq!(result.tokens_saved, 0);
     }
 
     #[test]
