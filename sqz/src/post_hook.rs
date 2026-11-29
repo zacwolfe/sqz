@@ -1,5 +1,7 @@
-//! Claude Code PostToolUse: shrink a successful Bash result that the
-//! PreToolUse rewrite left alone.
+//! Claude Code PostToolUse: shrink the results the PreToolUse rewrite
+//! left alone. That is Bash output, and `Read` file content — for a
+//! read, only `file.content` is replaced, because the rest of the
+//! payload feeds Claude Code's edit tracking.
 
 use crate::cli_proxy::{catch_panic, CliProxy, InterceptOptions};
 use sqz_engine::PostToolUseBody;
@@ -26,15 +28,14 @@ fn write_back_read(
 pub fn claude_post_tool_use(input: &str) -> Option<String> {
     let target = sqz_engine::claude_post_tool_use_target(input)?;
     let proxy = CliProxy::new().ok()?;
-    let opts = InterceptOptions { no_cache: true, ..InterceptOptions::from_env() };
     // Never answer a hook with a `§ref`: commit c2a887c made this
     // unconditional, and a Read result is content the model has to see
     // literally, so L1/L2 dedup stays off for both Shell and Read.
+    let opts = InterceptOptions { no_cache: true, ..InterceptOptions::from_env() };
     let mut response = target.response;
     let mut changed = false;
     match target.body {
         PostToolUseBody::Shell => {
-            // existing loop verbatim, still setting `changed`
             for field in ["stdout", "stderr"] {
                 let Some(text) = response.get(field).and_then(|v| v.as_str()) else { continue };
                 if text.is_empty() {
