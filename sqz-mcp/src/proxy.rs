@@ -54,6 +54,7 @@ enum Pending {
     Initialize,
     ToolsList,
     ToolCall { name: String },
+    ResourceRead,
     Other,
 }
 
@@ -114,6 +115,7 @@ impl ProxyState {
                     }
                     Pending::ToolCall { name }
                 }
+                "resources/read" => Pending::ResourceRead,
                 _ => Pending::Other,
             };
             self.pending.insert(Self::id_key(&id), kind);
@@ -140,6 +142,7 @@ impl ProxyState {
             Pending::Initialize => self.rewrite_initialize(&mut msg),
             Pending::ToolsList => self.rewrite_tools_list(&mut msg),
             Pending::ToolCall { name } => self.rewrite_tool_result(&mut msg, &name),
+            Pending::ResourceRead => self.rewrite_resource_result(&mut msg),
             Pending::Other => {}
         }));
         if rewritten.is_err() {
@@ -255,6 +258,46 @@ impl ProxyState {
                 continue;
             };
             if let Some(compressed) = self.compress_text(text, tool_name) {
+                item["text"] = serde_json::Value::String(compressed);
+            }
+        }
+    }
+
+    /// Compress `resources/read` text payloads. The MCP shape is
+    /// `{"contents": [{"uri", "mimeType", "text"}]}`, which the `tools/call`
+    /// path never matches, so without this a whole class of reads ships
+    /// uncompressed.
+    fn rewrite_resource_result(&mut self, msg: &mut serde_json::Value) {
+        let is_error = msg
+            .pointer("/result/isError")
+            .and_then(|e| e.as_bool())
+            .unwrap_or(false);
+        if is_error {
+            return;
+        }
+        let content = if msg.pointer("/result/contents").is_some() {
+            msg.pointer_mut("/result/contents")
+        } else {
+            msg.pointer_mut("/result/content")
+        }
+        .and_then(|c| c.as_array_mut());
+        let Some(content) = content else {
+            return;
+        };
+        for item in content.iter_mut() {
+            // `contents` items carry no `type`; text is identified by the
+            // presence of a `text` field.
+            let is_text = match item.get("type").and_then(|t| t.as_str()) {
+                Some(kind) => kind == "text",
+                None => item.get("text").and_then(|t| t.as_str()).is_some(),
+            };
+            if !is_text {
+                continue;
+            }
+            let Some(text) = item.get("text").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            if let Some(compressed) = self.compress_text(text, "mcp-resource") {
                 item["text"] = serde_json::Value::String(compressed);
             }
         }
@@ -748,6 +791,87 @@ mod tests {
         assert_eq!(
             out.pointer("/result/content/0/text").unwrap().as_str().unwrap(),
             "pong: ok"
+        );
+    }
+
+    /// Round-trip an MCP `resources/read` through the proxy and return the
+    /// whole rewritten response. Uses the spec shape: `result.contents`.
+    fn read_resource(state: &mut ProxyState, id: u64, uri: &str, text: &str) -> serde_json::Value {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "resources/read",
+            "params": { "uri": uri }
+        });
+        assert!(state.on_client_message(&req.to_string()).unwrap().is_none());
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {
+                "contents": [{ "uri": uri, "mimeType": "text/plain", "text": text }]
+            }
+        });
+        serde_json::from_str(&state.on_upstream_message(&resp.to_string())).unwrap()
+    }
+
+    #[test]
+    fn resources_read_result_is_compressed() {
+        let (mut state, _dir) = test_state();
+        // Same known-compressible idiom as `repeated_tool_result_becomes_ref`.
+        let big: String = (0..80)
+            .map(|i| format!("issue row {i} status open priority medium assignee nobody\n"))
+            .collect();
+        let resp = read_resource(&mut state, 1, "file:///repo/notes.md", &big);
+        let text = resp
+            .pointer("/result/contents/0/text")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_ne!(
+            text, big,
+            "a resources/read text payload must be compressed, not passed through"
+        );
+        assert!(
+            text.len() < big.len(),
+            "compressed resource text should be shorter: {} vs {}",
+            text.len(),
+            big.len()
+        );
+        assert_eq!(
+            resp.pointer("/result/contents/0/uri")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "file:///repo/notes.md",
+            "the uri must survive the rewrite untouched"
+        );
+    }
+
+    #[test]
+    fn error_resource_reads_pass_verbatim() {
+        let (mut state, _dir) = test_state();
+        let big: String = (0..80)
+            .map(|i| format!("issue row {i} status open priority medium assignee nobody\n"))
+            .collect();
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "resources/read",
+            "params": { "uri": "file:///repo/missing.md" }
+        });
+        assert!(state.on_client_message(&req.to_string()).unwrap().is_none());
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 9,
+            "result": {
+                "isError": true,
+                "contents": [{ "uri": "file:///repo/missing.md", "text": big }]
+            }
+        });
+        let parsed: serde_json::Value =
+            serde_json::from_str(&state.on_upstream_message(&resp.to_string())).unwrap();
+        assert_eq!(
+            parsed
+                .pointer("/result/contents/0/text")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            big,
+            "isError resource reads must be passed through byte-identically"
         );
     }
 
