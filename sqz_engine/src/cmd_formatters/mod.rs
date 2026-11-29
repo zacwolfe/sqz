@@ -1,28 +1,32 @@
-mod preprocess;
-mod truncate;
-mod test_output;
-mod git;
-mod cargo;
-mod npm;
-mod docker;
-mod kubectl;
-mod system;
-mod js;
-mod lint;
-mod python;
-mod go;
-mod cloud;
-mod jvm;
-mod ruby;
-mod xcode;
 mod android;
+mod cargo;
+mod cloud;
+mod docker;
 mod dotnet;
+mod git;
+mod go;
+mod js;
+mod jvm;
+mod kubectl;
+mod lint;
+mod npm;
+mod preprocess;
 #[cfg(test)]
 mod props;
+mod python;
+mod ruby;
+mod system;
+mod test_output;
+mod truncate;
+mod xcode;
 
 pub fn format_command(cmd: &str, output: &str) -> Option<String> {
     let cleaned = preprocess::clean(output);
-    let input = if cleaned.len() < output.len() { &cleaned } else { output };
+    let input = if cleaned.len() < output.len() {
+        &cleaned
+    } else {
+        output
+    };
 
     let formatted = dispatch(cmd, input, output)?;
     if drops_error_lines(input, &formatted) {
@@ -79,8 +83,13 @@ fn drops_error_lines(input: &str, formatted: &str) -> bool {
 
 fn is_failure_summary(line: &str) -> bool {
     const SUMMARIES: &[&str] = &[
-        "could not compile", "aborting due to", "previous error", "build failed",
-        "build failure", "a complete log of this run", "test result: failed",
+        "could not compile",
+        "aborting due to",
+        "previous error",
+        "build failed",
+        "build failure",
+        "a complete log of this run",
+        "test result: failed",
     ];
     let lower = line.to_ascii_lowercase();
     (line.len() <= 40 && (lower.contains("failed") || lower.contains("failure")))
@@ -92,14 +101,39 @@ fn is_failure_summary(line: &str) -> bool {
 pub(crate) fn is_error_line(line: &str) -> bool {
     let t = line.trim_start();
     const STARTS: &[&str] = &[
-        "error", "Error", "ERROR", "fatal", "Fatal", "FATAL", "FAILURE", "FAILED", "panic",
-        "Traceback", "Exception", "npm ERR!", "npm error", "ERR_", "CONFLICT", "! [rejected]",
-        "! [remote rejected]", "denied:", "[ERROR]",
+        "error",
+        "Error",
+        "ERROR",
+        "fatal",
+        "Fatal",
+        "FATAL",
+        "FAILURE",
+        "FAILED",
+        "panic",
+        "Traceback",
+        "Exception",
+        "npm ERR!",
+        "npm error",
+        "ERR_",
+        "CONFLICT",
+        "! [rejected]",
+        "! [remote rejected]",
+        "denied:",
+        "[ERROR]",
     ];
     const CONTAINS: &[&str] = &[
-        ": error", ": fatal", "error[E", " FAILED", "Execution failed", "failed to ",
-        "Failed to ", "panicked at", "did not complete successfully", "An error occurred",
-        "Exception in thread", "Automatic merge failed",
+        ": error",
+        ": fatal",
+        "error[E",
+        " FAILED",
+        "Execution failed",
+        "failed to ",
+        "Failed to ",
+        "panicked at",
+        "did not complete successfully",
+        "An error occurred",
+        "Exception in thread",
+        "Automatic merge failed",
     ];
     // Whole words only: `Errors  Files` and `ExceptionHandler` don't count.
     let starts = STARTS.iter().any(|p| {
@@ -121,7 +155,10 @@ fn dispatch(cmd: &str, output: &str, raw: &str) -> Option<String> {
         parts.drain(0..2);
     }
 
-    let base = parts.first().map(|s| s.rsplit('/').next().unwrap_or(s)).unwrap_or("");
+    let base = parts
+        .first()
+        .map(|s| s.rsplit('/').next().unwrap_or(s))
+        .unwrap_or("");
 
     match base {
         // Version control
@@ -131,7 +168,19 @@ fn dispatch(cmd: &str, output: &str, raw: &str) -> Option<String> {
         "cargo" => cargo::format_cargo(parts.get(1).copied(), output, raw),
 
         // JavaScript/TypeScript
-        "npm" | "npx" => npm::format_npm(parts.get(1).copied(), output),
+        // `npx jest` / `npx vitest` put a test-runner name where npm puts a
+        // subcommand, so the installer formatter falls through and the test
+        // formatter never sees the output.
+        "npm" => npm::format_npm(parts.get(1).copied(), output),
+        "npx" => match parts.get(1).copied() {
+            Some("jest" | "vitest" | "mocha" | "playwright" | "ava" | "tap") => {
+                Some(test_output::format_test_failures(output))
+            }
+            _ => npm::format_npm(parts.get(1).copied(), output),
+        },
+        "deno" if matches!(parts.get(1).copied(), Some("test")) => {
+            Some(test_output::format_test_failures(output))
+        }
         "pnpm" => npm::format_pnpm(parts.get(1).copied(), output),
         "yarn" | "bun" => npm::format_npm(parts.get(1).copied(), output),
         "tsc" => Some(js::format_tsc(output)),
@@ -211,12 +260,19 @@ mod tests {
     #[test]
     fn test_formatter_that_drops_an_error_is_not_used() {
         // A summary formatter that answers "ok" would hide the failure.
-        let failed = "Collecting torch==9.0\nERROR: No matching distribution found for torch==9.0\n";
+        let failed =
+            "Collecting torch==9.0\nERROR: No matching distribution found for torch==9.0\n";
         assert!(drops_error_lines(failed, "ok"));
-        assert!(!drops_error_lines(failed, "ERROR: No matching distribution found for torch==9.0"));
+        assert!(!drops_error_lines(
+            failed,
+            "ERROR: No matching distribution found for torch==9.0"
+        ));
         // Restating lines may go when the output still says it failed.
         let build = "x.cs(1,1): error CS0103: nope\nBuild FAILED.\n";
-        assert!(!drops_error_lines(build, "dotnet build: FAILED\n  x.cs(1,1): error CS0103: nope"));
+        assert!(!drops_error_lines(
+            build,
+            "dotnet build: FAILED\n  x.cs(1,1): error CS0103: nope"
+        ));
         assert!(drops_error_lines("Build FAILED.\n", "done"));
     }
 
@@ -224,13 +280,33 @@ mod tests {
     fn test_formatter_that_drops_a_protected_line_is_not_used() {
         let trace = "thread 'main' panicked at src/main.rs:3:5:\nstack backtrace:\n   0: rust_begin_unwind\n   1: app::main\n             at ./src/main.rs:3:5";
         let output = format!("{}\n{trace}\n", "   Compiling app v0.1.0\n".repeat(4));
-        assert!(!drops_protected_lines(&output, &format!("ok (4 crates)\n{trace}")));
-        assert!(drops_protected_lines(&output, &format!("ok (4 crates)\n{}", trace.replace("   1: app::main\n", ""))));
-        assert!(drops_protected_lines(&output, &format!("ok (4 crates)\n{}", trace.replace('\n', "\n  "))));
-        assert!(drops_protected_lines(&format!("{output}\n{trace}\n"), &format!("ok (4 crates)\n{trace}")));
-        let colored = output.replace("thread 'main'", "\x1b[31mthread 'main'").replace(":3:5:\n", ":3:5:\x1b[0m\n");
-        assert!(!drops_protected_lines(&colored, &format!("ok (4 crates)\n{trace}")));
-        assert!(!drops_protected_lines(&output.replace("stack backtrace:", "note: run with `RUST_BACKTRACE=1`"), "ok (4 crates)"));
+        assert!(!drops_protected_lines(
+            &output,
+            &format!("ok (4 crates)\n{trace}")
+        ));
+        assert!(drops_protected_lines(
+            &output,
+            &format!("ok (4 crates)\n{}", trace.replace("   1: app::main\n", ""))
+        ));
+        assert!(drops_protected_lines(
+            &output,
+            &format!("ok (4 crates)\n{}", trace.replace('\n', "\n  "))
+        ));
+        assert!(drops_protected_lines(
+            &format!("{output}\n{trace}\n"),
+            &format!("ok (4 crates)\n{trace}")
+        ));
+        let colored = output
+            .replace("thread 'main'", "\x1b[31mthread 'main'")
+            .replace(":3:5:\n", ":3:5:\x1b[0m\n");
+        assert!(!drops_protected_lines(
+            &colored,
+            &format!("ok (4 crates)\n{trace}")
+        ));
+        assert!(!drops_protected_lines(
+            &output.replace("stack backtrace:", "note: run with `RUST_BACKTRACE=1`"),
+            "ok (4 crates)"
+        ));
     }
 
     #[test]
@@ -284,7 +360,9 @@ mod tests {
     fn test_new_commands_dispatch() {
         assert!(format_command("ruff check", "All checks passed!").is_some());
         assert!(format_command("go test ./...", "ok").is_some());
-        let grep: String = (0..10).map(|i| format!("src/main.rs:{i}:let x = compute();\n")).collect();
+        let grep: String = (0..10)
+            .map(|i| format!("src/main.rs:{i}:let x = compute();\n"))
+            .collect();
         assert!(format_command("grep -rn compute src", &grep).is_some());
         assert!(format_command("tree", ".\n├── src\n└── Cargo.toml").is_some());
         assert!(format_command("curl http://example.com", "response").is_some());
@@ -295,12 +373,24 @@ mod tests {
         // Their output is the data the agent asked for: JSON, YAML, tables,
         // diffs, file lists. The generic pipeline keeps all of it.
         for (cmd, out) in [
-            ("gh pr view 12 --json body", r#"{"body":"long text","number":12}"#),
+            (
+                "gh pr view 12 --json body",
+                r#"{"body":"long text","number":12}"#,
+            ),
             ("gh pr diff 12", "diff --git a/x b/x\n"),
             ("aws ec2 describe-instances", r#"{"Reservations":[]}"#),
-            ("gcloud compute instances list", "NAME ZONE\nweb us-east1-b\n"),
-            ("kubectl get pods -o json", r#"{"kind":"PodList","items":[]}"#),
-            ("ls -la", "total 0\n-rw-r--r--  1 dev  staff  0 Sep 1 12:00 a\n"),
+            (
+                "gcloud compute instances list",
+                "NAME ZONE\nweb us-east1-b\n",
+            ),
+            (
+                "kubectl get pods -o json",
+                r#"{"kind":"PodList","items":[]}"#,
+            ),
+            (
+                "ls -la",
+                "total 0\n-rw-r--r--  1 dev  staff  0 Sep 1 12:00 a\n",
+            ),
             ("find . -name '*.rs'", "./a.rs\n./b.rs\n"),
         ] {
             assert!(format_command(cmd, out).is_none(), "{cmd}");
@@ -313,7 +403,9 @@ mod tests {
         assert!(format_command("adb logcat -d", "08-29 10:00:01.000  1  1 E Tag: boom").is_some());
         assert!(format_command("logcat", "08-29 10:00:01.000  1  1 E Tag: boom").is_some());
         assert!(format_command("dotnet build", "Build succeeded.").is_some());
-        assert!(format_command("dotnet test", "Passed! - Failed: 0, Passed: 1, Total: 1").is_some());
+        assert!(
+            format_command("dotnet test", "Passed! - Failed: 0, Passed: 1, Total: 1").is_some()
+        );
         assert!(format_command("adb devices", "List of devices attached").is_none());
         assert!(format_command("dotnet run", "hello").is_none());
     }
@@ -333,22 +425,34 @@ mod tests {
     #[test]
     fn test_ruby_commands_dispatch() {
         assert!(format_command("rspec", "1 example, 0 failures").is_some());
-        assert!(
-            format_command("rubocop", "10 files inspected, no offenses detected").is_some()
-        );
+        assert!(format_command("rubocop", "10 files inspected, no offenses detected").is_some());
         assert!(format_command(
             "rake test",
             "8 runs, 9 assertions, 0 failures, 0 errors, 0 skips"
         )
         .is_some());
-        assert!(format_command(
-            "bundle install",
-            "Bundle complete! 85 dependencies"
-        )
-        .is_some());
+        assert!(format_command("bundle install", "Bundle complete! 85 dependencies").is_some());
         // `bundle exec` prefix unwraps to the real tool.
         assert!(format_command("bundle exec rspec", "1 example, 0 failures").is_some());
         // Non-test rake tasks fall through to generic compression.
         assert!(format_command("rake db:migrate", "== migrating ==").is_none());
+    }
+
+    #[test]
+    fn npx_test_runners_use_the_test_formatter() {
+        // npx jest, npx vitest, etc. should use the test formatter
+        assert!(format_command("npx jest", "test result: ok").is_some());
+        assert!(format_command("npx vitest", "test result: ok").is_some());
+        assert!(format_command("npx mocha", "test result: ok").is_some());
+        assert!(format_command("npx playwright", "test result: ok").is_some());
+        assert!(format_command("npx ava", "test result: ok").is_some());
+        assert!(format_command("npx tap", "test result: ok").is_some());
+    }
+
+    #[test]
+    fn deno_test_uses_the_test_formatter() {
+        // deno test should use the test formatter
+        assert!(format_command("deno test", "test result: ok").is_some());
+        assert!(format_command("deno test --coverage", "Coverage collected").is_some());
     }
 }
