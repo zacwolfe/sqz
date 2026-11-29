@@ -698,6 +698,106 @@ the host or the protocol, not another pipeline stage.
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
 
+## Untapped opportunities (261129 survey)
+
+This section is a code survey, not a measurement. It was taken read-only on
+`f70d5de`, after the P10 pass closed, and it asks a different question from the
+rest of this document: not what the pipeline does, but what it is structurally
+unable to do. Every claim cites a file and line on that commit. No figure below
+is new, and quoted numbers come from the sections above. The tiers are ordered
+by leverage, and only the first has measured tokens behind it. The still-open
+table above remains the list of smaller known items, and this section does not
+restate it.
+
+### Gaps the measurements already bound
+
+**Repeat reads.** The 1.32M tokens in the still-open table stay unrecoverable
+because `read_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2588`) has no
+dedup branch, and the hook path opts out of the cache outright:
+`InterceptOptions { no_cache: true, .. }` at `sqz/src/post_hook.rs:34` applies to
+every hooked command, Shell and `Read` alike. That decision also idles the delta
+and near-duplicate machinery already built into the cache manager: `DeltaEncoder`
+at `sqz_engine/src/cache_manager.rs:143`, the `MinHashLsh` index at `:163`, and
+the near-duplicate lookup at `:484`. The refusal is right on its own terms, since
+a `Read` result must be literally faithful. The unexplored design is elision
+with an escape: an identical re-read returns a short notice plus an expand token,
+and is answered literally when the caller asks for it or when the file's hash has
+changed. That is a protocol decision rather than a compression tweak, which is
+why it has stayed open.
+
+**The largest results are skipped.** `post_tool_use_output_limit()`
+(`tool_hooks.rs:2534`) defaults to 30000 chars, and both hooks bail out above it
+rather than below: `bash_post_tool_use_target` returns `None` when `stdout` or
+`stderr` is long (`:2563`), and `read_post_tool_use_target` returns `None` when
+`len >= post_tool_use_output_limit()` (`:2598`). Those are the payloads where the
+tail dominates, so the cut lands on the exact shape this document opens with. The
+in-code justification, that Claude Code has already cut the result and shows only
+a preview, is an assumption nobody has measured: a 100 KB dump still costs the
+model whatever truncated form it is shown. Neither hook helps a command that
+cannot be piped, and neither helps a piped chain under `sqz init` in default mode.
+
+**The `Read` path is uncapped.** `sqz/src/cli_proxy.rs:391` sends lossless output
+through `compress_lossless` with no `size_cap`, so `DEFAULT_MAX_TOKENS: u32 =
+8000` (`sqz_engine/src/size_cap.rs:1`) governs the Shell path only and a
+4000-line read returns whole. `session_store` already keeps the pre-compression
+bytes, so a cap with an expand hint is recoverable on the same contract the Shell
+path already honors.
+
+### Surfaces no hook reaches
+
+| surface | state on `f70d5de` | why |
+| --- | --- | --- |
+| `Grep` and `Glob` results | never compressed | PostToolUse matches `Bash` and `Read` only (`tool_hooks.rs:1627`) |
+| agent and subagent transcripts | never compressed | the same matcher |
+| MCP `structuredContent` | untouched | the proxy documents text-only handling of `tools/call` and `resources/read` (`sqz-mcp/src/proxy.rs:8`) |
+| provider prompt caches | unmodelled in both directions | `PromptCacheDetector` is built at `sqz_engine/src/pipeline.rs:51` and `:81` and never read |
+| `cache_control` on Anthropic bodies | never emitted | no occurrence in `sqz_engine/src/api_proxy.rs` |
+| image and screenshot results | untouched | `image_compressor` has no caller |
+
+The prompt-cache row is the one worth calling out. A pipeline that models prefix
+caching can ask the only economic question that matters for a repeated payload:
+whether compressing this run costs more in a broken prefix than it saves in
+emitted tokens. Nothing in the pipeline can answer that today, and `sqz gain`
+cannot see the loss either, because it records saved tokens and not billed cache
+misses. That makes this the largest unclaimed lever this survey found, and the
+only one that is invisible to the existing instrumentation. It is stated here as
+an inference from the code, not as a measurement.
+
+### Money already spent that nothing calls
+
+Twenty-three engine modules are referenced only from their own file and from the
+`lib.rs` re-exports, with no CLI, MCP, WASM or pipeline call site. Four of them
+have an obvious payoff:
+
+| module | what wiring it would buy |
+| --- | --- |
+| `ast_delta` | a re-emit after an edit as a diff against the previous version, instead of a whole file |
+| `structural_summary` and `textrank` | a structural path for prose and documentation reads, which today get line and token truncation only. `textrank` is reachable only through `mdl_selector`, which is itself unreferenced |
+| `image_compressor` | the image and screenshot reads that nothing touches |
+| `ngram_abbreviator` | learned per-repo vocabulary in place of hand-written abbreviation seeds |
+
+The remaining nineteen are `adaptive_tree`, `advanced_search`, `bpe_compressor`,
+`cascade_compressor`, `cmd_formatter_bench`, `compression_quality`,
+`correction_log`, `crp_engine`, `hook_manager`, `kv_cache_optimizer`,
+`mdl_selector`, `parse_tree_compressor`, `progressive_throttle`, `regret_tracker`,
+`sandbox_executor`, `session_continuity`, `tee_mode`, `transparency`, and
+`url_indexer`.
+
+These are not half-built features waiting on a flag. Each is a module with tests
+that nothing calls, which is why the gap below matters more than any single entry
+here.
+
+### The instrumentation gap
+
+`sqz gain` (`sqz/src/main.rs:3153`) records `tokens_saved` per day and per
+project. It has no per-stage attribution and no per-tool-class breakdown, so the
+pipeline cannot report which stage paid on a given run, the twenty-three dormant modules above cannot be measured at all, and the ordering in this section is argument rather than evidence.
+
+The cheapest way to convert the rest of this list into numbers is to instrument
+per-stage attribution in `gain` and to measure the 30000-char cliff, since both
+are additions to existing counters rather than new subsystems. Until one of them
+lands, treat every tier above the first as a hypothesis.
+
 ## Evidence limits
 
 - The corpus is ten generated fixtures that follow the real tools' line formats.
