@@ -362,7 +362,7 @@ mod tests {
         // With enabled=false, the input should be returned unchanged
         assert_eq!(parsed["name"], "Alice");
         assert_eq!(parsed["debug_info"], "verbose stuff");
-        assert_eq!(parsed["etag"], "W/\"1\");
+        assert_eq!(parsed["etag"], "W/\"1\"");
         assert_eq!(result.fields_removed, 0);
         assert_eq!(result.tokens_saved, 0);
     }
