@@ -741,7 +741,7 @@ restate it.
 **Repeat reads.** The 1.32M tokens in the still-open table stay unrecoverable
 because `read_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2588`) has no
 dedup branch, and the hook path opts out of the cache outright:
-`InterceptOptions { no_cache: true, .. }` at `sqz/src/post_hook.rs:34` applies to
+`InterceptOptions { no_cache: true, .. }` at `sqz/src/post_hook.rs:75` applies to
 every hooked command, Shell and `Read` alike. That decision also idles the delta
 and near-duplicate machinery already built into the cache manager: `DeltaEncoder`
 at `sqz_engine/src/cache_manager.rs:143`, the `MinHashLsh` index at `:163`, and
