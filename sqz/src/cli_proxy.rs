@@ -502,7 +502,13 @@ impl CliProxy {
                 // `abbreviator_opt_out_preserves_repeated_identifiers` and
                 // `abbreviator_default_on_still_abbreviates` below.
                 let is_source = compressed.stages_applied.iter().any(|s| s == "source_code");
-                let abbreviated = if opts.abbreviate && !is_source && !safe {
+                // A diff hunk is the payload a reviewer diffs by eye; abbreviating its
+                // change lines destroys the very lines the reader needs.
+                let is_diff = compressed
+                    .stages_applied
+                    .iter()
+                    .any(|s| s == "diff_payload");
+                let abbreviated = if opts.abbreviate && !is_source && !is_diff && !safe {
                     let mut abbr = self.abbreviator.borrow_mut();
                     abbr.observe(&compressed.data);
                     match abbr.abbreviate(&compressed.data) {
@@ -1775,5 +1781,35 @@ mod tests {
                     "filename '{name}' must appear in output — got:\n{result}");
             }
         }
+    }
+
+    #[test]
+    fn diff_payloads_are_not_abbreviated() {
+        // Test that git diff payloads are not abbreviated
+        // This test pins the CLI-side n-gram abbreviator to the engine's diff-payload tag,
+        // because a hunk's change lines are exactly what a reader diffs by eye.
+        let (proxy, _dir) = isolated_proxy();
+        
+        // Create a two-file diff fixture with a distinctive added line
+        let diff_content = r###"diff --git a/src/billing/refund.py b/src/billing/refund.py
+--- a/src/billing/refund.py
++++ b/src/billing/refund.py
+@@ -1,5 +1,6 @@
+ def process_refund(amount_cents):
+     if amount_cents <= 0:
+         raise ValueError("Invalid refund amount")
++    if amount_cents <= 0 or amount_cents > charge.amount_cents:
+     return True
+"###;
+        
+        let result = proxy.intercept_output("gh pr diff 214", diff_content);
+        
+        // The distinctive line should appear verbatim and not be abbreviated
+        assert!(result.contains("if amount_cents <= 0 or amount_cents > charge.amount_cents:"),
+                 "Added line should be preserved verbatim");
+        
+        // The result should not contain any abbreviations («)
+        assert!(!result.contains("«"),
+                "Diff payload should not contain abbreviations");
     }
 }

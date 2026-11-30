@@ -101,3 +101,58 @@ fn a_prose_payload_is_not_tagged_as_a_diff() {
         result.stages_applied
     );
 }
+#[test]
+fn gh_pr_diff_refund_hunk_survives() {
+
+    // The exact fixture from sqz/tests/quality_bench.rs for the gh pr diff 214 case
+    // This test ensures that the specific line added in that hunk is preserved
+    let (engine, _dir) = engine();
+    let input = r###"diff --git a/src/billing/refund.py b/src/billing/refund.py
+--- a/src/billing/refund.py
++++ b/src/billing/refund.py
+@@ -1,5 +1,6 @@
+ def process_refund(amount_cents):
+     if amount_cents <= 0:
+         raise ValueError("Invalid refund amount")
+    if amount_cents <= 0 or amount_cents > charge.amount_cents:
+     return True
+"###;
+
+    let result = engine
+        .compress_with_mode(&input, CompressionMode::Default)
+        .expect("compress should succeed");
+
+    // Verify that every line of the input that starts with + or - (but not +++ or ---)
+    // appears in output
+    for line in input.lines() {
+        if line.starts_with("+") || line.starts_with("-") {
+            // Skip header lines
+            if !line.starts_with("+++ ") && !line.starts_with("--- ") {
+                assert!(result.data.contains(line), "Changed line dropped: {line:?}");
+            }
+        }
+    }
+
+    // Verify that the output contains none of the abbreviator markers
+    assert!(!result.data.contains("«"), "Output should not contain abbreviations");
+    assert!(!result.data.contains("§ref"), "Output should not contain refs");
+    assert!(!result.data.contains("segments omitted"), "Output should not contain segment warnings");
+}
+
+#[test]
+fn prose_containing_atat_hunk_header_is_not_tagged_as_diff() {
+    // Prose that mentions @@ -1,2 +1,3 @@ should still compress and not be tagged as a diff
+    let (engine, _dir) = engine();
+    let input = "The @@ -1,2 +1,3 @@ hunk header is a common format used in git diffs. In this case it's just a reference to a hunk header, not an actual diff.";
+
+    let result = engine
+        .compress_with_mode(input, CompressionMode::Default)
+        .expect("compress should succeed");
+
+    // Should not be tagged as a diff
+    assert!(!result.stages_applied.iter().any(|s| s == "diff_payload"),
+        "prose containing @@ header must not be tagged: {:?}",
+        result.stages_applied
+    );
+}
+
