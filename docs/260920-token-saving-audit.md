@@ -827,6 +827,79 @@ per-stage attribution in `gain` and to measure the 30000-char cliff, since both
 are additions to existing counters rather than new subsystems. Until one of them
 lands, treat every tier above the first as a hypothesis.
 
+## The attribution gap
+
+`compression_log` is the only durable record of what the pipeline did, and
+until this branch it recorded that a compression happened without recording
+what produced the output. The numbers above are therefore bucketed by the
+label column, not by the command that ran:
+
+| bucket | rows | tokens |
+| --- | ---: | ---: |
+| command label present | 264 | 34,763,592 |
+| label column empty | 1,234 | 24,291,542 |
+| label is the literal `stdin` | 267 | 15,438,628 |
+| total | 1,765 | 74,493,762 |
+
+Fifty-three percent of the token volume sits in a row that cannot name the
+command behind it, and the two kinds of gap are different. Every one of the
+1,234 empty rows was written before `cmd_full` existed; the newest is
+timestamped 2026-11-27T04:35. Before that column, the only command record
+was `mode`, capped to a single token, so a list was filed under its first
+word and a pipeline under its first stage. That history is not recoverable:
+the token that would identify the command was never stored, and 630 of those
+rows are the `sqz compress` path where no command exists to store.
+
+The 267 `stdin` rows are not history. They are post-migration rows whose
+caller fed output through stdin without setting `SQZ_CMD`, so the label is
+literally `stdin` and the pipeline cannot tell them from the 630 rows that
+are honestly unattributable. One label covers both cases, which is why
+neither can be separated out of `sqz stats`.
+
+`regret_log` fails the same way from the other side. It holds 40 rows: 38
+`rerun` rows that do carry a command, and 2 `expand` rows whose command is
+the empty string. `expand` is the only regret that says a saving was wrong,
+and its rows carry a content hash with no command attached, so an `expand`
+could be counted but never attributed to the output it re-read.
+
+Three changes close the gap for future rows.
+
+- `compression_log` gains `content_hash`, written by the new
+  `log_compression_hashed`. Cache hits, which are the dominant saving and
+  were previously logged without one, now record the hash of the content
+  they replaced, so a hash can be resolved back to the row that made it.
+- `command_for_hash()` resolves that hash to the most recent labelled
+  compression row, so an `expand` names the command whose output it
+  reopened.
+- `group_key()` in `replay.rs` strips `cd`, `export`, and bare assignments
+  before grouping and splits on a single `;`, so a shell list logs the
+  segment that emitted the output rather than the setup in front of it.
+
+Two limits remain. `sqz compress` will keep recording `stdin`, which is
+correct there, and the fix does not relabel the 1,501 rows above. And the
+fix cannot be measured on this machine: the table holds pre-fix traffic
+only, and its schema predates the `content_hash` column, so the evidence is
+the unit tests plus a fresh session, not a recount of the table.
+
+## The host-delivery gap
+
+Savings are counted against `tokens_original`, which is what sqz read, not
+what the host delivered. The largest row in the table is `sed -n
+'1350,1503p' mockup.html` on 2026-11-27: 2,804,166 tokens read, 7,980
+emitted, logged as a saving of 2,796,186. Claude Code truncates a Bash tool
+result at `BASH_MAX_OUTPUT_LENGTH`, 30,000 characters or roughly 7,500
+tokens, whether or not sqz runs, and the file would have been read with any
+other reader if sqz had not replaced it. So the caller saw about what it
+would have seen unaided and the honest figure for that row is zero: nearly
+all of the 2.8 million tokens credited to sqz were never spendable.
+
+The cap is `min(tokens_original, 7,500)` per row for shell output, and the
+sum of those caps is what a host-delivery figure should report. There is no
+`post_tool_use_output_limit` symbol anywhere in the tree to reuse, so the
+constant belongs with the reporting code rather than the hook. Until a
+`tokens_delivered` column exists, this document reports raw counts, and the
+rows above the cap should be read as capped.
+
 ## Evidence limits
 
 - The corpus is ten generated fixtures that follow the real tools' line formats.
