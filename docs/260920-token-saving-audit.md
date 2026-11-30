@@ -882,11 +882,17 @@ Three changes close the gap for future rows.
   before grouping and splits on a single `;`, so a shell list logs the
   segment that emitted the output rather than the setup in front of it.
 
-Two limits remain. `sqz compress` will keep recording `stdin`, which is
-correct there, and the fix does not relabel the 1,501 rows above. And the
-fix cannot be measured on this machine: the table holds pre-fix traffic
-only, and its schema predates the `content_hash` column, so the evidence is
-the unit tests plus a fresh session, not a recount of the table.
+Three limits remain. `sqz compress` will keep recording `stdin`, which is
+(correct there, and the fix does not relabel the 1,501 rows above. `sqz-mcp`
+keeps a writer of its own: `log_compression` at `sqz-mcp/src/lib.rs:290`
+calls `log_compression_with_project` (`sqz_engine/src/session_store.rs:1071`)
+with the tool id as the label, so MCP rows stay attributable but record no
+`content_hash`, and an `expand` of one cannot be resolved back to the output
+it reopened. Routing that wrapper through `log_compression_hashed`
+(`:1093`) is a separate change. And the attribution fix cannot be measured
+on this machine: the table holds pre-fix traffic only, and its schema
+predates the `content_hash` column, so the evidence is the unit tests plus a
+fresh session, not a recount of the table.
 
 ## The host-delivery gap
 
