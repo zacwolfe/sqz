@@ -883,7 +883,7 @@ Three changes close the gap for future rows.
   segment that emitted the output rather than the setup in front of it.
 
 Three limits remain. `sqz compress` will keep recording `stdin`, which is
-(correct there, and the fix does not relabel the 1,501 rows above. `sqz-mcp`
+correct there, and the fix does not relabel the 1,501 rows above. `sqz-mcp`
 keeps a writer of its own: `log_compression` at `sqz-mcp/src/lib.rs:290`
 calls `log_compression_with_project` (`sqz_engine/src/session_store.rs:1071`)
 with the tool id as the label, so MCP rows stay attributable but record no
