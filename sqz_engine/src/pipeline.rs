@@ -215,6 +215,9 @@ impl CompressionPipeline {
         // A diff is a payload, not prose: its hunks are the information, and
         // every line-dropping stage below treats a hunk body as noise. Tag it
         // once here so the stages and the SQL `--sqz:stages` marker agree.
+        if is_code {
+            stages_applied.push("source_code".to_owned());
+        }
         if is_diff {
             stages_applied.push("diff_payload".to_owned());
         }
