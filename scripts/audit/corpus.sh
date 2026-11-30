@@ -44,7 +44,7 @@ for fixture in tests/fixtures/corpus/*; do
     stdout_file=$(mktemp)
     stderr_file=$(mktemp)
 
-    if SQZ_DB_PATH="$db" SQZ_NO_DEDUP=1 "$SQZ_BIN" compress --no-cache \
+    if SQZ_DB_PATH="$db/sessions.db" SQZ_NO_DEDUP=1 "$SQZ_BIN" compress --no-cache \
         < "$fixture" > "$stdout_file" 2> "$stderr_file"; then
         bytes_out=$(wc -c < "$stdout_file" | tr -d ' ')
         pct_saved=$(( (bytes_in - bytes_out) * 100 / bytes_in ))
@@ -101,4 +101,20 @@ awk -F '\t' '
         }
     }
     END { exit bad }
+' "$EXPECTED" "$results"
+
+# Check for fixtures that are in expected.tsv but not measured (missing from corpus)
+awk -F '\t' '
+    FNR == 1 { next }
+    FNR == NR { want[$1] = 1; next }
+    { seen[$1] = 1 }
+    END {
+        for (f in want) {
+            if (!(f in seen)) {
+                printf "corpus: %s is recorded in expected.tsv but was not measured\n", f
+                bad = 1
+            }
+        }
+        exit bad
+    }
 ' "$EXPECTED" "$results"
