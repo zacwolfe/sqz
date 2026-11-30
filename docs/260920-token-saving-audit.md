@@ -384,8 +384,6 @@ exactly as they do for command output. Installs that predate the fix also need
 one `sqz init` run: the PostToolUse matcher moves from `Bash` to `Bash|Read`,
 and `dbed16e` proves a stale entry is replaced rather than duplicated.
 
-
-
 ## Evidence the fixes are working
 
 Everything below was run against `sqz 2.2.0` installed at `~/.cargo/bin/sqz`, with
