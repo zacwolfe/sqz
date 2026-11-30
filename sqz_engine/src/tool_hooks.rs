@@ -2562,14 +2562,9 @@ pub struct PostToolUseTarget {
 }
 
 /// Decide whether a Claude Code PostToolUse payload is worth compressing:
-/// a Bash call the PreToolUse hook didn't already pipe through sqz, with
-/// text output that Claude Code hasn't truncated. Claude Code only runs
-/// PostToolUse after a command exits 0; a failure goes to
-/// PostToolUseFailure, which can't replace output.
-/// Decide whether a Claude Code PostToolUse payload is worth compressing:
 /// a Bash call the PreToolUse hook didn't already pipe through sqz, or a
 /// Read of a file large enough that a smaller result still helps, with
-/// text output Claude Code hasn't truncated. Claude Code only runs
+/// text output. Claude Code only runs
 /// PostToolUse after a tool succeeds; a failure can't replace output.
 pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     let parsed: serde_json::Value = serde_json::from_str(input).ok()?;
@@ -2586,16 +2581,7 @@ pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     }
 }
 
-/// The output length past which Claude Code has already cut the result and
-/// shows only a preview, so a smaller replacement changes nothing.
-fn post_tool_use_output_limit() -> usize {
-    std::env::var("BASH_MAX_OUTPUT_LENGTH")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(30_000)
-}
-
-/// A Bash result worth replacing: text output Claude Code hasn't cut.
+/// A Bash result worth replacing: it carries text output.
 fn bash_post_tool_use_target(
     parsed: &serde_json::Value,
     response: serde_json::Map<String, serde_json::Value>,
@@ -2610,14 +2596,7 @@ fn bash_post_tool_use_target(
     if flag("isImage") || flag("interrupted") {
         return None;
     }
-    let limit = post_tool_use_output_limit();
-    let long = |k: &str| {
-        response
-            .get(k)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s.chars().count() >= limit)
-    };
-    if response.get("stdout").and_then(|v| v.as_str()).is_none() || long("stdout") || long("stderr") {
+    if response.get("stdout").and_then(|v| v.as_str()).is_none() {
         return None;
     }
     Some(PostToolUseTarget {
@@ -2652,7 +2631,7 @@ fn read_post_tool_use_target(
     let path = file.get("filePath")?.as_str()?;
     let content = file.get("content")?.as_str()?;
     let len = content.chars().count();
-    if len < READ_HOOK_MIN_CHARS || len >= post_tool_use_output_limit() {
+    if len < READ_HOOK_MIN_CHARS {
         return None;
     }
     Some(PostToolUseTarget {
@@ -5217,7 +5196,6 @@ mod ci_hook_tests {
             post("ls", serde_json::json!({"stdout": "x", "isImage": true})),
             post("ls", serde_json::json!({"stdout": "x", "interrupted": true})),
             post("ls", serde_json::json!({"content": "x"})),
-            post("ls", serde_json::json!({"stdout": "a".repeat(30_000), "stderr": ""})),
             serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                 "tool_input": {"command": "ls"}, "tool_response": ok}).to_string(),
             serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
@@ -5227,6 +5205,13 @@ mod ci_hook_tests {
         for input in skipped {
             assert_eq!(claude_post_tool_use_target(&input), None, "{input}");
         }
+
+        // A long result is compressed too: Claude Code's preview is still
+        // thousands of tokens, and the tail is where it pays most.
+        let long = serde_json::json!({"stdout": "a".repeat(40_000), "stderr": "", "interrupted": false, "isImage": false});
+        let t = claude_post_tool_use_target(&post("cargo test", long)).unwrap();
+        assert_eq!(t.body, PostToolUseBody::Shell);
+        assert_eq!(t.label, "cargo test");
     }
 
     fn read_post(path: &str, content: &str) -> String {
@@ -5263,7 +5248,9 @@ mod ci_hook_tests {
         let short = "line of the file\n".repeat(10);
         assert_eq!(claude_post_tool_use_target(&read_post("/tmp/a.txt", &short)), None);
         let huge = "x".repeat(40_000);
-        assert_eq!(claude_post_tool_use_target(&read_post("/tmp/a.txt", &huge)), None);
+        let t = claude_post_tool_use_target(&read_post("/tmp/a.txt", &huge)).unwrap();
+        assert_eq!(t.body, PostToolUseBody::ReadFile);
+        assert_eq!(t.label, "cat /tmp/a.txt");
         let no_file = serde_json::json!({
             "hook_event_name": "PostToolUse", "tool_name": "Read",
             "tool_input": {"file_path": "/x"}, "tool_response": {"type": "text"},

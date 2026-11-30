@@ -14,7 +14,7 @@ sqz init --global   # every project: ~/.claude/settings.json
 The settings file gets these hooks:
 
 - PreToolUse (Bash and PowerShell): `sqz hook claude` rewrites the command so its output is piped through `sqz compress`.
-- PostToolUse (Bash and Read): `sqz hook claude-post` compresses the stdout and stderr of a successful command the PreToolUse hook left alone, or the `file.content` of a `Read` result, through `updatedToolOutput`. Output Claude Code already cut to a preview (`BASH_MAX_OUTPUT_LENGTH`), images and interrupted commands are left as they are. For a `Read`, it replaces only `file.content`, so the fields Claude Code uses to track edits keep their original bytes.
+- PostToolUse (Bash and Read): `sqz hook claude-post` compresses the stdout and stderr of a successful command the PreToolUse hook left alone, or the `file.content` of a `Read` result, through `updatedToolOutput`. Images and interrupted commands are left as they are. For a `Read`, it replaces only `file.content`, so the fields Claude Code uses to track edits keep their original bytes.
 - PreCompact: `sqz hook precompact` marks cached references stale when Claude Code compacts.
 - SessionStart (after compaction): `sqz resume` re-injects the session context.
 
