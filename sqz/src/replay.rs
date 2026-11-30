@@ -1473,5 +1473,6 @@ mod tests {
         assert_eq!(group_key("git status | head"), "git");
         assert_eq!(group_key("a && b && c"), "a");
         assert_eq!(group_key(""), "(unknown)");
+        assert_eq!(group_key("git status --short"), "git");
     }
 }
