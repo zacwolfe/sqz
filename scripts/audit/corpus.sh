@@ -1,72 +1,104 @@
 #!/bin/sh
-# POSIX sh script for auditing sqz compression on corpus fixtures
+# POSIX sh audit: compress every corpus fixture and report bytes in and out,
+# percent saved, and whether sqz fell back to passthrough. Every fixture gets
+# a fresh database so a dedupe hit from an earlier fixture cannot flatter the
+# numbers. The gate fails when a fixture saves more than two points less than
+# expected.tsv records, when a fixture is missing from expected.tsv, or when
+# sqz fell back to passthrough on it.
 set -eu
 
-# Default SQZ_BIN to 'sqz' on PATH, overrideable by env
 : "${SQZ_BIN:=sqz}"
+EXPECTED="tests/fixtures/corpus/expected.tsv"
+WRITE_EXPECTED=0
 
-# Output file for the TSV results
-OUTPUT_FILE="/tmp/corpus_results.tsv"
-
-# Create header
-printf "%s\t%s\t%s\t%s\t%s\n" "fixture" "bytes_in" "bytes_out" "pct_saved" "fallback" > "$OUTPUT_FILE"
-
-# Process each fixture
-for fixture in tests/fixtures/corpus/*; do
-    # Skip if no fixtures exist
-    [ -f "$fixture" ] || continue
-    
-    filename=$(basename "$fixture")
-    
-    # Get input size
-    bytes_in=$(wc -c < "$fixture")
-    
-    # Create a temporary DB path for this fixture to ensure isolation
-    tmp_db_path=$(mktemp -d)
-    export SQZ_DB_PATH="$tmp_db_path"
-    
-    # Run sqz compression with no cache and capture output
-    if SQZ_NO_DEDUP=1 "$SQZ_BIN" compress --no-cache < "$fixture" > /tmp/sqz_output 2>&1; then
-        # Check for fallback messages in stderr
-        fallback=0
-        if grep -q '\[sqz\]' /tmp/sqz_output 2>/dev/null; then
-            fallback=1
-        fi
-        
-        bytes_out=$(wc -c < /tmp/sqz_output)
-        pct_saved=$(( (bytes_in - bytes_out) * 100 / bytes_in ))
-        
-        printf "%s\t%d\t%d\t%d\t%d\n" "$filename" "$bytes_in" "$bytes_out" "$pct_saved" "$fallback" >> "$OUTPUT_FILE"
-    else
-        echo "Error processing $fixture" >&2
-        exit 1
-    fi
-    
-    # Clean up temp DB path
-    rm -rf "$tmp_db_path"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --write-expected) WRITE_EXPECTED=1 ;;
+        --expected)
+            EXPECTED=$2
+            shift
+            ;;
+        *)
+            echo "corpus: unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift
 done
 
-# Write results to stdout and file
-cat "$OUTPUT_FILE"
+results=$(mktemp)
+trap 'rm -f "$results"' EXIT
 
-# If expected.tsv exists, check for regressions
-if [ -f tests/fixtures/corpus/expected.tsv ]; then
-    if [ "${SKIP_GATE:-0}" = "1" ]; then
-        echo "SKIP_GATE=1, skipping regression checks"
-    else
-        # Compare with expected results (only if expected.tsv exists)
-        # This will exit 1 if any fixture regresses by more than 2 percentage points
-        awk 'NR>1 {
-            expected_pct=$4
-            actual_pct=$4
-            diff = expected_pct - actual_pct
-            if (diff > 2) {
-                print "Regression detected: " $1 " decreased by " diff "%"
-                exit 1
-            }
-        }' tests/fixtures/corpus/expected.tsv "$OUTPUT_FILE" 2>/dev/null || exit 1
+printf '%s\t%s\t%s\t%s\t%s\n' \
+    fixture bytes_in bytes_out pct_saved fallback > "$results"
+
+for fixture in tests/fixtures/corpus/*; do
+    [ -f "$fixture" ] || continue
+    filename=$(basename "$fixture")
+    if [ "$filename" = "expected.tsv" ]; then
+        continue
     fi
+
+    bytes_in=$(wc -c < "$fixture" | tr -d ' ')
+    db=$(mktemp -d)
+    stdout_file=$(mktemp)
+    stderr_file=$(mktemp)
+
+    if SQZ_DB_PATH="$db" SQZ_NO_DEDUP=1 "$SQZ_BIN" compress --no-cache \
+        < "$fixture" > "$stdout_file" 2> "$stderr_file"; then
+        bytes_out=$(wc -c < "$stdout_file" | tr -d ' ')
+        pct_saved=$(( (bytes_in - bytes_out) * 100 / bytes_in ))
+        # A passthrough announcement is a line starting with the [sqz] tag.
+        # It goes to stderr only, so counting it here cannot inflate
+        # bytes_out the way the merged redirect used to.
+        fallback=0
+        if grep -q '^\[sqz\]' "$stderr_file"; then
+            fallback=1
+        fi
+        printf '%s\t%d\t%d\t%d\t%d\n' \
+            "$filename" "$bytes_in" "$bytes_out" "$pct_saved" "$fallback" \
+            >> "$results"
+    else
+        echo "corpus: $SQZ_BIN failed on $fixture" >&2
+        rm -rf "$db" "$stdout_file" "$stderr_file"
+        exit 1
+    fi
+
+    rm -rf "$db" "$stdout_file" "$stderr_file"
+done
+
+if [ "$WRITE_EXPECTED" = "1" ]; then
+    cp "$results" "$EXPECTED"
+    cat "$results"
+    exit 0
 fi
 
-# Clean up temporary file
-rm -f /tmp/sqz_output
+cat "$results"
+
+if [ ! -f "$EXPECTED" ]; then
+    echo "corpus: $EXPECTED missing; run with --write-expected" >&2
+    exit 1
+fi
+
+awk -F '\t' '
+    /^#/ || FNR == 1 { next }
+    FNR == NR { want[$1] = $4; next }
+    {
+        if (!($1 in want)) {
+            printf "corpus: %s is not recorded in expected.tsv\n", $1
+            bad = 1
+            next
+        }
+        drop = want[$1] - $4
+        if (drop > 2) {
+            printf "corpus: %s saves %s%%, expected %s%% (dropped %d points)\n", \
+                $1, $4, want[$1], drop
+            bad = 1
+        }
+        if ($5 != 0) {
+            printf "corpus: %s fell back to passthrough\n", $1
+            bad = 1
+        }
+    }
+    END { exit bad }
+' "$EXPECTED" "$results"
