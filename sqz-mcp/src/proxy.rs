@@ -28,7 +28,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sqz_engine::{Result, SqzEngine, SqzError};
+use sqz_engine::{project_json, ProjectionConfig, Result, SqzEngine, SqzError};
 
 const EXPAND_TOOL_NAME: &str = "sqz_expand";
 const HELP_TOOL_NAME: &str = "sqz_tool_help";
