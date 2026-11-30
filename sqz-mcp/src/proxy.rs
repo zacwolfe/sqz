@@ -242,9 +242,9 @@ impl ProxyState {
             .and_then(|e| e.as_bool())
             .unwrap_or(false);
         if is_error {
-            Self::rewrite_structured_content(msg);
             return;
         }
+        Self::rewrite_structured_content(msg);
 
         let Some(content) = msg
             .pointer_mut("/result/content")
@@ -303,6 +303,30 @@ impl ProxyState {
                 item["text"] = serde_json::Value::String(compressed);
             }
         }
+    }
+
+    /// Project oversized structuredContent so large tool payloads shrink.
+    /// Errors are left untouched: callers already skip isError results.
+    fn rewrite_structured_content(msg: &mut serde_json::Value) {
+        let Some(sc) = msg.pointer_mut("/result/structuredContent") else {
+            return;
+        };
+        if sc.is_null() {
+            return;
+        }
+        let input = sc.to_string();
+        let mut config = ProjectionConfig::default().with_env_overrides();
+        config.hint_omitted_fields = false;
+        let Ok(result) = project_json(&input, &config) else {
+            return;
+        };
+        if result.fields_removed == 0 {
+            return;
+        }
+        let Ok(projected) = serde_json::from_str(&result.data) else {
+            return;
+        };
+        *sc = projected;
     }
 
     /// Compress one text payload. Returns `None` to keep the original.
