@@ -2132,6 +2132,25 @@ pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
     };
+    
+    // If there are no sqz hooks at all in the file, return nothing.
+    // This prevents false positives where doctor says "hook never fires for some tools"
+    // when actually there's no hook yet to fire.
+    if !root
+        .pointer("/hooks")
+        .and_then(|v| v.as_object())
+        .is_some_and(|hooks_obj| {
+            hooks_obj.values().any(|entries| {
+                entries
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|e| {
+                        hook_entry_runs_sqz(e, "hook claude") || hook_entry_runs_sqz(e, "hook claude-post")
+                    }))
+            })
+        }) {
+        return Vec::new();
+    }
+    
     let mut missing = Vec::new();
     for (event, args, tool) in REQUIRED {
         let covered = root
