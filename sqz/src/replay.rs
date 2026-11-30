@@ -1466,7 +1466,7 @@ mod tests {
         // list groups under the command that did.
         assert_eq!(group_key("cd /repo && cargo test"), "cargo");
         assert_eq!(group_key("cd /repo"), "(unknown)");
-        assert_eq!(group_key("ls;cargo test"), "cargo");
+        assert_eq!(group_key("cd /repo;cargo test"), "cargo");
         assert_eq!(group_key("sudo -u root cargo test"), "cargo");
         assert_eq!(group_key("export A=1 && rg foo"), "rg");
         assert_eq!(group_key("FOO=1 cargo test"), "cargo");
