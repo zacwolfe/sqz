@@ -688,7 +688,6 @@ the host or the protocol, not another pipeline stage.
 | gap | why it matters | effort | risk |
 |---|---|---|---|
 | repeat reads pay full price | a `Read` result is answered literally, so the 61% of reads that repeat cannot come back as a `§ref`; 1.32M tokens in that set stay unrecovered | M | medium |
-| MCP proxy compresses `tools/call` and `resources/read` text | `structuredContent` is still untouched | M | low |
 | dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:120`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
 | Claude Code default mode skips piped commands | Bash is the largest traffic source | M | medium |
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
@@ -700,6 +699,8 @@ the host or the protocol, not another pipeline stage.
 - `npx <runner>` and `deno test` now reach the test formatter (41ed09f, sqz_engine/src/cmd_formatters/mod.rs).
 - JSON projection names the fields it drops in a `_sqz_omitted` key, on by default and disabled with `SQZ_NO_JSON_HINT=1` (55bcef9, sqz_engine/src/json_projection.rs).
 - Source code is no longer head/tail capped or passed to line-dropping stages (92ea96d, 51b20af, sqz_engine/src/pipeline.rs).
+- MCP `structuredContent` is now projected in `tools/call` and `resources/read` results, dropping bookkeeping keys such as `etag` and empty arrays (33d72c9, sqz-mcp/src/proxy.rs).
+- `sqz doctor` reports a Claude settings file that installs the hook without a required matcher, and stays quiet when no sqz hook is present at all (1ed3238, 1000200, sqz_engine/src/tool_hooks.rs).
 
 ## Untapped opportunities (261129 survey)
 
@@ -752,7 +753,6 @@ path already honors.
 | --- | --- | --- |
 | `Grep` and `Glob` results | never compressed | PostToolUse matches `Bash` and `Read` only (`tool_hooks.rs:1627`) |
 | agent and subagent transcripts | never compressed | the same matcher |
-| MCP `structuredContent` | untouched | the proxy documents text-only handling of `tools/call` and `resources/read` (`sqz-mcp/src/proxy.rs:8`) |
 | provider prompt caches | unmodelled in both directions | `PromptCacheDetector` is built at `sqz_engine/src/pipeline.rs:51` and `:81` and never read |
 | `cache_control` on Anthropic bodies | never emitted | no occurrence in `sqz_engine/src/api_proxy.rs` |
 | image and screenshot results | untouched | `image_compressor` has no caller |
