@@ -692,16 +692,13 @@ the host or the protocol, not another pipeline stage.
 | dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:120`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
 | Claude Code default mode skips piped commands | Bash is the largest traffic source | M | medium |
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
-| JSON projection removes fields with no recovery hint | a stripped `request_id` can force a second call | S | medium |
-| `npx <runner>` and `deno test` miss the test formatter | unquantified | S | low |
-| the cap treats source code as a transcript | a 67615-byte source file is cut to 7961 of 15381 tokens by dropping its middle, which removes whole function bodies | M | medium |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
 
 ### Closed since this table was written
 
 - `npx <runner>` and `deno test` now reach the test formatter (41ed09f, sqz_engine/src/cmd_formatters/mod.rs).
-- JSON projection names the fields it drops in a `_sqz_omitted` key, on by default and disabled with `SQZ_NO_JSON_HINT=1` (6aa68d0, sqz_engine/src/json_projection.rs).
+- JSON projection names the fields it drops in a `_sqz_omitted` key, on by default and disabled with `SQZ_NO_JSON_HINT=1` (55bcef9, sqz_engine/src/json_projection.rs).
 - Source code is no longer head/tail capped or passed to line-dropping stages (92ea96d, 51b20af, sqz_engine/src/pipeline.rs).
 
 ## Untapped opportunities (261129 survey)
