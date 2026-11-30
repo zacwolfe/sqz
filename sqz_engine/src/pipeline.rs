@@ -207,12 +207,16 @@ impl CompressionPipeline {
         // Post-stage processing: apply advanced compression techniques
 
         let is_json = ToonEncoder::is_json(&content.raw);
+        let is_diff = looks_like_git_diff(&content.raw);
         // Source code gets no line-dropping stages: an agent that cats a
         // file is about to edit it, and imports or a class header score as
         // "low information" to the truncator. Dedup still covers re-reads.
         let is_code = !is_json && looks_like_code(&content.raw);
-        if is_code {
-            stages_applied.push("source_code".to_owned());
+        // A diff is a payload, not prose: its hunks are the information, and
+        // every line-dropping stage below treats a hunk body as noise. Tag it
+        // once here so the stages and the SQL `--sqz:stages` marker agree.
+        if is_diff {
+            stages_applied.push("diff_payload".to_owned());
         }
 
         // JSON projection: strip internal/debug fields, empty collections,
@@ -261,7 +265,7 @@ impl CompressionPipeline {
         // RLE: collapse repeated patterns in non-JSON content (generalizes condense).
         // Skipped on the lossless path — even reversible `[×N]` markers make a
         // file read non-verbatim. Only apply when content is long enough.
-        if !lossless && !is_json && !is_code && content.raw.len() > 200 {
+        if !lossless && !is_json && !is_code && !is_diff && content.raw.len() > 200 {
             let original = condensed
                 .as_ref()
                 .filter(|(_, after)| *after == content.raw)
@@ -285,7 +289,7 @@ impl CompressionPipeline {
         // except for timestamps/durations/percentages — what exact RLE
         // misses in real logs. Identifier-bearing lines never collapse.
         // Skipped on the lossless path.
-        if !lossless && !is_json && !is_code && content.raw.len() > 200 {
+        if !lossless && !is_json && !is_code && !is_diff && content.raw.len() > 200 {
             if let Ok(lt_result) = crate::rle_compressor::log_template_collapse(&content.raw, 3) {
                 if lt_result.runs_collapsed > 0 {
                     let has_error = content.raw.contains("ERROR") || content.raw.contains("error:");
@@ -304,7 +308,7 @@ impl CompressionPipeline {
         // share a template and survive verbatim. The marker names the count and
         // which field varied, so the loss is declared. Diff payload and signal
         // lines are excluded inside the stage. Skipped on the lossless path.
-        if !lossless && !is_json && !is_code && content.raw.len() > 200 {
+        if !lossless && !is_json && !is_code && !is_diff && content.raw.len() > 200 {
             if let Ok(ir_result) = crate::rle_compressor::collapse_indexed_rows(&content.raw, 4) {
                 if ir_result.runs_collapsed > 0 {
                     content.raw = ir_result.text;
@@ -321,7 +325,7 @@ impl CompressionPipeline {
         // redraw frame is what a terminal showed, and a run keeps its first
         // line plus a declared count. Error lines and any run containing one
         // are left untouched. Skipped on the lossless path.
-        if !lossless && !is_json && !is_code && content.raw.len() > 200 {
+        if !lossless && !is_json && !is_code && !is_diff && content.raw.len() > 200 {
             if let Ok(nr_result) = crate::noise_run::collapse_noise_runs(&content.raw, 4) {
                 if nr_result.lines_removed > 0 || nr_result.frames_collapsed > 0 {
                     content.raw = nr_result.text;
@@ -333,7 +337,7 @@ impl CompressionPipeline {
         // Sliding window dedup: catch repeated substrings across non-adjacent lines.
         // Skipped on the lossless path — its `[→Ln]` back-references have no
         // agent-facing expand path and make a file read non-faithful (#32).
-        if !lossless && !is_json && !is_code && content.raw.len() > 300 {
+        if !lossless && !is_json && !is_code && !is_diff && content.raw.len() > 300 {
             if let Ok(sw_result) = crate::rle_compressor::sliding_window_dedup(&content.raw, 4) {
                 if sw_result.dedup_count > 0 {
                     // Safety check: verify critical markers are preserved
@@ -353,7 +357,7 @@ impl CompressionPipeline {
         // refuses anything with leading indentation, so code, YAML,
         // diffs, and pretty JSON are never touched. Runs before entropy
         // truncation so the truncator scores the compact form.
-        if !lossless && !is_json && !is_code && content.raw.len() > 200 {
+        if !lossless && !is_json && !is_code && !is_diff && content.raw.len() > 200 {
             if let Some(table_result) =
                 crate::table_compactor::compact_aligned_table(&content.raw)
             {
@@ -376,7 +380,7 @@ impl CompressionPipeline {
         let record_list = content.raw.len() <= RECORD_LIST_MAX_CHARS
             && (stages_applied.iter().any(|s| s == "table_compact")
                 || looks_like_record_list(&content.raw));
-        if !lossless && !is_json && !is_code && !record_list && !diff_folded
+        if !lossless && !is_json && !is_code && !record_list && !diff_folded && !is_diff
             && content.raw.len() > entropy_threshold
         {
             if let Ok(trunc_result) = self.entropy_truncator.truncate_string(&content.raw) {
@@ -389,7 +393,7 @@ impl CompressionPipeline {
 
         // Token pruning for prose content (non-JSON, non-code).
         // LOSSY — skipped on the lossless file-read path (issue #32).
-        if !lossless && !is_json && content.raw.len() > 100 && looks_like_prose(&content.raw) {
+        if !lossless && !is_json && !is_diff && content.raw.len() > 100 && looks_like_prose(&content.raw) {
             if let Ok(prune_result) = self.token_pruner.prune(&content.raw) {
                 if prune_result.tokens_removed > 0 {
                     content.raw = prune_result.text;
@@ -489,7 +493,7 @@ impl CompressionPipeline {
         // Running it after `size_cap` matters: a cap that cuts head and tail
         // would otherwise slice through a block and leave a row count that no
         // longer matches the rows beneath it.
-        if !lossless && !is_json && !is_code && !diff_folded && data.len() > 400 {
+        if !lossless && !is_json && !is_code && !diff_folded && !is_diff && data.len() > 400 {
             if let Some(fold) = crate::template_collapse::collapse_template_runs(&data, 6, 0.3) {
                 data = fold.text;
                 stages_applied.push("template_collapse".to_owned());
@@ -1649,4 +1653,9 @@ fn main() {
             );
         }
     }
+}
+fn looks_like_git_diff(content: &str) -> bool {
+    // A git diff always starts with "diff --git" or contains hunk headers
+    // of the form "@@ -... +... @@"
+    content.starts_with("diff --git") || content.contains("@@ -")
 }
