@@ -1458,7 +1458,6 @@ mod tests {
         let single = find_transcripts(0, Some(&dir.path().join("b.json")));
         assert_eq!(single.len(), 1);
     }
-}
 
     #[test]
     fn group_key_skips_setup_segments() {
