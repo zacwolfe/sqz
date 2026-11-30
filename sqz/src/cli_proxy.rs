@@ -644,9 +644,10 @@ impl CliProxy {
         }
         let project = std::env::current_dir().ok();
         let project_str = project.as_ref().map(|p| p.to_string_lossy().to_string());
-        let _ = self.engine.session_store().log_compression_with_project(
+        let _ = self.engine.session_store().log_compression_hashed(
             original, compressed, stages, cmd,
             project_str.as_deref(),
+            None,
         );
         #[cfg(debug_assertions)]
         if std::env::var_os("SQZ_TEST_PANIC").is_some_and(|v| v == "late") {
@@ -672,7 +673,7 @@ impl CliProxy {
         const DEDUP_REF_TOKENS: u32 = 13;
         let project = std::env::current_dir().ok();
         let project_str = project.as_ref().map(|p| p.to_string_lossy().to_string());
-        let _ = self.engine.session_store().log_compression_with_project(
+        let _ = self.engine.session_store().log_compression_hashed(
             tokens_original,
             DEDUP_REF_TOKENS,
             &["dedup".to_string()],
@@ -685,7 +686,7 @@ impl CliProxy {
         let tokens_original = (output.len() as u32 + 3) / 4;
         let project = std::env::current_dir().ok();
         let project_str = project.as_ref().map(|p| p.to_string_lossy().to_string());
-        let _ = self.engine.session_store().log_compression_with_project(
+        let _ = self.engine.session_store().log_compression_hashed(
             tokens_original,
             hit.token_cost,
             &["slice".to_string()],
