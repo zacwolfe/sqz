@@ -380,7 +380,7 @@ impl CliProxy {
                     if !quiet() {
                         eprintln!("{note}");
                     }
-                    self.log_slice_hit(output, &hit);
+                    self.log_slice_hit(cmd, output, &hit);
                     return hit.inline_ref;
                 }
             }
@@ -667,7 +667,7 @@ impl CliProxy {
     /// path uses (cli_proxy.rs line ~161). Switching both paths to real
     /// tiktoken counts is a separate follow-up; using the same heuristic
     /// keeps the reporting internally consistent.
-    fn log_dedup_hit(&self, _cmd: &str, output: &str) {
+    fn log_dedup_hit(&self, cmd: &str, output: &str) {
         let tokens_original = (output.len() as u32 + 3) / 4;
         const DEDUP_REF_TOKENS: u32 = 13;
         let project = std::env::current_dir().ok();
@@ -676,12 +676,12 @@ impl CliProxy {
             tokens_original,
             DEDUP_REF_TOKENS,
             &["dedup".to_string()],
-            "dedup",
+            cmd,
             project_str.as_deref(),
         );
     }
 
-    fn log_slice_hit(&self, output: &str, hit: &sqz_engine::SliceHit) {
+    fn log_slice_hit(&self, cmd: &str, output: &str, hit: &sqz_engine::SliceHit) {
         let tokens_original = (output.len() as u32 + 3) / 4;
         let project = std::env::current_dir().ok();
         let project_str = project.as_ref().map(|p| p.to_string_lossy().to_string());
@@ -689,7 +689,7 @@ impl CliProxy {
             tokens_original,
             hit.token_cost,
             &["slice".to_string()],
-            "slice",
+            cmd,
             project_str.as_deref(),
         );
     }
