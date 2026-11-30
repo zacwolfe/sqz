@@ -4971,6 +4971,25 @@ mod issue_11_tool_filter_tests {
         assert!(claude_settings_missing_matchers(&path).is_empty());
     }
 
+    #[test]
+    fn claude_settings_missing_matchers_ignores_a_file_without_sqz_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "some-other-tool cleanup"
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(claude_settings_missing_matchers(&path).is_empty());
+    }
+
 }
 
 #[cfg(test)]

@@ -242,8 +242,10 @@ impl ProxyState {
             .and_then(|e| e.as_bool())
             .unwrap_or(false);
         if is_error {
+            Self::rewrite_structured_content(msg);
             return;
         }
+
         let Some(content) = msg
             .pointer_mut("/result/content")
             .and_then(|c| c.as_array_mut())
