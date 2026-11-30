@@ -25,7 +25,7 @@ WITH RECURSIVE split(stages, rest) AS (
     SELECT '', stages_applied || ',' FROM compression_log WHERE stages_applied IS NOT NULL
     UNION ALL
     SELECT 
-        TRIM(SUBSTR(rest, 1, INSTR(rest, ','))),
+        TRIM(SUBSTR(rest, 1, INSTR(rest, ',') - 1)),
         SUBSTR(rest, INSTR(rest, ',') + 1)
     FROM split
     WHERE rest != ''

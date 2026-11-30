@@ -42,17 +42,26 @@ jobs:
 
       - name: Run database audit
         run: |
-          if ! command -v sqlite3; then
-            echo "Installing sqlite3..."
+          set -euo pipefail
+          if ! command -v sqlite3 > /dev/null; then
             sudo apt-get update
             sudo apt-get install -y sqlite3
           fi
-          db=$(mktemp -d)/sessions.db
-          SQZ_DB_PATH="$db" ./target/debug/sqz compress --no-cache < tests/fixtures/corpus/server_log.txt
-          sqlite3 "$db" < scripts/audit/db_report.sql | grep -E '^[0-9]+\|' | wc -l > /tmp/db_rows_count
-          echo "Database report row count: $(cat /tmp/db_rows_count)"
-          # Check for errors in the database report
-          sqlite3 "$db" < scripts/audit/db_report.sql 2>&1 | grep -E 'no such table|no such column|malformed' && exit 1 || true
+          db="$(mktemp -d)/sessions.db"
+          SQZ_DB_PATH="$db" SQZ_NO_DEDUP=1 ./target/debug/sqz compress \
+            --no-cache < tests/fixtures/corpus/server_log.txt > /dev/null
+          test -s "$db"
+          rows=$(sqlite3 "$db" "SELECT count(*) FROM compression_log;")
+          test "$rows" -ge 1
+          echo "compression_log rows: $rows"
+          report="$(mktemp)"
+          sqlite3 -readonly "$db" < scripts/audit/db_report.sql > "$report"
+          cat "$report"
+          test -s "$report"
+          if grep -Eq 'no such table|no such column|malformed' "$report"; then
+            echo "database report hit a schema error" >&2
+            exit 1
+          fi
 
       - name: Run corpus audit
         run: |
