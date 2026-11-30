@@ -266,6 +266,12 @@ const WRAPPERS: &[&str] = &[
     "nice"
 ];
 
+/// Wrapper flags that take a separate value (`sudo -u root cargo`,
+/// `nice -n 5 make`), so the value is skipped with the flag.
+const WRAPPER_FLAGS_WITH_VALUE: &[&str] =
+    &[
+        "-u", "-g", "-p", "-U", "-C", "-D", "-n"
+    ];
 /// Split a command line into its `&&` / `||` / `;` / `|` / newline
 /// segments, dropping empty ones.
 fn shell_segments(label: &str) -> Vec<&str> {
@@ -316,7 +322,12 @@ pub fn group_key(label: &str) -> String {
         let mut words = segment.split_whitespace().filter(|w| !is_assignment(w));
         // A wrapper's own options come first; skip them and look again.
         while let Some(word) = words.next() {
-            if WRAPPERS.contains(&word) {
+            if WRAPPER_FLAGS_WITH_VALUE.contains(&word) {
+                // `sudo -u root cargo`: the value is not the command.
+                words.next();
+                continue;
+            }
+            if WRAPPERS.contains(&word) || word.starts_with('-') {
                 continue;
             }
             if CONTEXT_ONLY.contains(&word) {
@@ -1448,3 +1459,20 @@ mod tests {
         assert_eq!(single.len(), 1);
     }
 }
+
+    #[test]
+    fn group_key_skips_setup_segments() {
+        // `cd` / `export` / assignments produce no citable output, so the
+        // list groups under the command that did.
+        assert_eq!(group_key("cd /repo && cargo test"), "cargo");
+        assert_eq!(group_key("cd /repo"), "(unknown)");
+        assert_eq!(group_key("ls;cargo test"), "cargo");
+        assert_eq!(group_key("sudo -u root cargo test"), "cargo");
+        assert_eq!(group_key("export A=1 && rg foo"), "rg");
+        assert_eq!(group_key("FOO=1 cargo test"), "cargo");
+        assert_eq!(group_key("nice -n 5 make"), "make");
+        assert_eq!(group_key("git status | head"), "git");
+        assert_eq!(group_key("a && b && c"), "a");
+        assert_eq!(group_key("") , "(unknown)");
+        assert_eq!(group_key("git status --short"), "git");
+    }
