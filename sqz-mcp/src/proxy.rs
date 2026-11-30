@@ -1052,4 +1052,37 @@ mod tests {
             assert!(notion.contains(&format!("Design note {i}")), "notion title {i}: {notion}");
         }
     }
+
+    #[test]
+    fn structured_content_projects_bookkeeping_fields() {
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123"
+            }}
+        });
+        ProxyState::rewrite_structured_content(&mut msg);
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["id"], 42);
+        assert_eq!(sc["name"], "Alice");
+        assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
+        assert!(sc.get("_sqz_omitted").is_none(), "hint should be off: {sc}");
+    }
+
+    #[test]
+    fn structured_content_untouched_when_nothing_is_dropped() {
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": { "id": 42, "name": "Alice" } }
+        });
+        let before = msg.pointer("/result/structuredContent").unwrap().clone();
+        ProxyState::rewrite_structured_content(&mut msg);
+        assert_eq!(msg.pointer("/result/structuredContent").unwrap(), &before);
+    }
+
+    #[test]
+    fn structured_content_left_alone_when_the_payload_is_null() {
+        let mut msg = serde_json::json!({ "result": { "structuredContent": null } });
+        ProxyState::rewrite_structured_content(&mut msg);
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert!(sc.is_null(), "null payload should stay null: {sc}");
+    }
 }
