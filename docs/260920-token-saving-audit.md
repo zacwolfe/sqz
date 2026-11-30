@@ -715,6 +715,7 @@ the host or the protocol, not another pipeline stage.
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
+| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so MCP rows are attributable but their `§ref` hashes are not, and `expand` cannot resolve them to a command | S | low |
 
 ### Closed since this table was written
 
