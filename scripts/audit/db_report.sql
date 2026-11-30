@@ -1,36 +1,40 @@
 -- SQLite3 queries for sqz audit database reporting
--- Run with: sqlite3 -readonly ~/.sqz/sessions.db < scripts/audit/db_report.sql
+-- Run with: sqlite3 -readonly $db < scripts/audit/db_report.sql
 
 -- Overall totals
 SELECT 
     COUNT(*) as total_rows,
-    SUM(tokens_saved) as total_tokens_saved,
-    SUM(bytes_in) as total_bytes_in,
-    SUM(bytes_out) as total_bytes_out,
-    ROUND((1.0 - (SUM(bytes_out) * 1.0 / SUM(bytes_in))) * 100, 2) as overall_pct_saved
-FROM sqz_sessions;
+    SUM(tokens_original) as total_tokens_original,
+    SUM(tokens_compressed) as total_tokens_compressed,
+    ROUND((1.0 - (SUM(tokens_compressed) * 1.0 / SUM(tokens_original))) * 100, 2) as overall_pct_saved
+FROM compression_log;
 
--- Per-mode breakdown including rows with NULL cmd_full
+-- Per-mode breakdown 
 SELECT 
     mode,
     COUNT(*) as row_count,
-    SUM(tokens_saved) as total_tokens_saved,
-    SUM(bytes_in) as total_bytes_in,
-    SUM(bytes_out) as total_bytes_out,
-    ROUND((1.0 - (SUM(bytes_out) * 1.0 / SUM(bytes_in))) * 100, 2) as pct_saved
-FROM sqz_sessions 
+    SUM(tokens_original) as total_tokens_original,
+    SUM(tokens_compressed) as total_tokens_compressed,
+    ROUND((1.0 - (SUM(tokens_compressed) * 1.0 / SUM(tokens_original))) * 100, 2) as pct_saved
+FROM compression_log 
 GROUP BY mode
-ORDER BY total_tokens_saved DESC;
+ORDER BY total_tokens_original DESC;
 
 -- Stage frequency (split stages_applied on ',')
-WITH stage_counts AS (
+WITH RECURSIVE split(stages, rest) AS (
+    SELECT '', stages_applied || ',' FROM compression_log WHERE stages_applied IS NOT NULL
+    UNION ALL
     SELECT 
-        TRIM(value) as stage,
-        COUNT(*) as count
-    FROM sqz_sessions,
-    json_each(stages_applied) 
-    WHERE stages_applied IS NOT NULL
-    GROUP BY TRIM(value)
+        TRIM(SUBSTR(rest, 1, INSTR(rest, ','))),
+        SUBSTR(rest, INSTR(rest, ',') + 1)
+    FROM split
+    WHERE rest != ''
+),
+stage_counts AS (
+    SELECT TRIM(stages) as stage, COUNT(*) as count
+    FROM split 
+    WHERE stages != '' AND stages IS NOT NULL
+    GROUP BY TRIM(stages)
 )
 SELECT 
     stage,
@@ -39,40 +43,29 @@ SELECT
 FROM stage_counts
 ORDER BY count DESC;
 
--- Regret rates by kind and cmd
-SELECT 
-    kind,
-    cmd_full,
-    COUNT(*) as total_requests,
-    SUM(CASE WHEN tokens_saved > 0 THEN 1 ELSE 0 END) as successful_compressions,
-    ROUND(SUM(CASE WHEN tokens_saved > 0 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as compression_success_rate
-FROM sqz_sessions 
-WHERE cmd_full IS NOT NULL
-GROUP BY kind, cmd_full
-ORDER BY compression_success_rate DESC;
-
+-- Regret rates - not applicable since we don't have regret_log in this context
 -- Dedup/slice share
 SELECT 
     'Deduplication' as type,
-    SUM(CASE WHEN deduped = 1 THEN 1 ELSE 0 END) as count,
-    ROUND(SUM(CASE WHEN deduped = 1 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as percentage
-FROM sqz_sessions
+    SUM(CASE WHEN stages_applied LIKE '%dedup%' THEN 1 ELSE 0 END) as count,
+    ROUND(SUM(CASE WHEN stages_applied LIKE '%dedup%' THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as percentage
+FROM compression_log
 UNION ALL
 SELECT 
     'Slicing' as type,
-    SUM(CASE WHEN sliced = 1 THEN 1 ELSE 0 END) as count,
-    ROUND(SUM(CASE WHEN sliced = 1 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as percentage
-FROM sqz_sessions;
+    SUM(CASE WHEN stages_applied LIKE '%slice%' THEN 1 ELSE 0 END) as count,
+    ROUND(SUM(CASE WHEN stages_applied LIKE '%slice%' THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 2) as percentage
+FROM compression_log;
 
--- Top 15 rows by tokens_saved
+-- Top 15 rows by tokens_saved (where tokens_original > tokens_compressed)
 SELECT 
     id,
     cmd_full,
     mode,
-    tokens_saved,
-    bytes_in,
-    bytes_out,
-    ROUND((1.0 - (bytes_out * 1.0 / bytes_in)) * 100, 2) as pct_saved
-FROM sqz_sessions 
-ORDER BY tokens_saved DESC
+    tokens_original,
+    tokens_compressed,
+    ROUND((1.0 - (tokens_compressed * 1.0 / tokens_original)) * 100, 2) as pct_saved
+FROM compression_log 
+WHERE tokens_compressed < tokens_original
+ORDER BY (tokens_original - tokens_compressed) DESC
 LIMIT 15;

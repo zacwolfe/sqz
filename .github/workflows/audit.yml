@@ -40,6 +40,20 @@ jobs:
       - name: Build sqz
         run: cargo build -p sqz-cli --offline
 
+      - name: Run database audit
+        run: |
+          if ! command -v sqlite3; then
+            echo "Installing sqlite3..."
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+          db=$(mktemp -d)/sessions.db
+          SQZ_DB_PATH="$db" ./target/debug/sqz compress --no-cache < tests/fixtures/corpus/server_log.txt
+          sqlite3 "$db" < scripts/audit/db_report.sql | grep -E '^[0-9]+\|' | wc -l > /tmp/db_rows_count
+          echo "Database report row count: $(cat /tmp/db_rows_count)"
+          # Check for errors in the database report
+          sqlite3 "$db" < scripts/audit/db_report.sql 2>&1 | grep -E 'no such table|no such column|malformed' && exit 1 || true
+
       - name: Run corpus audit
         run: |
           SQZ_BIN=$PWD/target/debug/sqz sh scripts/audit/corpus.sh
