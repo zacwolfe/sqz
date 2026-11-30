@@ -183,6 +183,15 @@ fn claude_md_has_sqz_block(content: &str) -> bool {
     content.contains(CLAUDE_MD_BEGIN)
 }
 
+/// Bytes of the sqz block in the project's `CLAUDE.md`, markers included.
+///
+/// This is the text Claude Code loads into every request from that file.
+pub fn claude_md_block_bytes(project_dir: &Path) -> Option<usize> {
+    let content = std::fs::read_to_string(claude_md_path(project_dir)).ok()?;
+    let (start, end) = claude_md_block_range(&content)?;
+    Some(end - start)
+}
+
 /// Whether `sqz init` would replace the sqz block in `CLAUDE.md` for `sqz_path`.
 pub fn claude_md_block_outdated(project_dir: &Path, sqz_path: &str) -> bool {
     std::fs::read_to_string(claude_md_path(project_dir)).is_ok_and(|content| {
@@ -980,5 +989,24 @@ mod tests {
 
         let result = install_claude_mcp_config_at(Some(dir.path()));
         assert!(result.is_err(), "array root must be rejected — corrupted config");
+    }
+
+    #[test]
+    fn block_bytes_measures_only_the_sqz_block() {
+        let dir = TempDir::new().unwrap();
+        let content =
+            format!("intro\n{CLAUDE_MD_BEGIN}\nbody\n{CLAUDE_MD_END}\noutro\n");
+        std::fs::write(claude_md_path(dir.path()), &content).unwrap();
+        let start = content.find(CLAUDE_MD_BEGIN).unwrap();
+        let len = content[start..].find(CLAUDE_MD_END).unwrap()
+            + CLAUDE_MD_END.len();
+        assert_eq!(claude_md_block_bytes(dir.path()), Some(len));
+
+        std::fs::write(claude_md_path(dir.path()), "no block\n").unwrap();
+        assert_eq!(claude_md_block_bytes(dir.path()), None);
+        assert_eq!(
+            claude_md_block_bytes(&dir.path().join("missing")),
+            None
+        );
     }
 }

@@ -571,6 +571,16 @@ fn guidance_block_copies(path: &Path, label: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// The sqz `CLAUDE.md` block across the projects sqz has seen: how many
+/// carry it and how many bytes it totals, markers included.
+fn claude_md_block_usage(projects: &[PathBuf]) -> (usize, usize) {
+    let blocks: Vec<usize> = projects
+        .iter()
+        .filter_map(|dir| sqz_engine::claude_md_block_bytes(dir))
+        .collect();
+    (blocks.len(), blocks.iter().sum())
+}
+
 fn print_guidance(label: &str, copies: &[(String, usize)]) {
     let bytes: usize = copies.iter().map(|(_, b)| b).sum();
     let labels: Vec<&str> = copies.iter().map(|(l, _)| l.as_str()).collect();
@@ -980,6 +990,24 @@ pub fn run(fix: bool) -> i32 {
     for (clients, path) in guidance_readers(&tools, &project_dir) {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         print_guidance(&clients.join(", "), &guidance_block_copies(&path, &file));
+    }
+
+    // Add CLAUDE.md block usage info here
+    let project_dirs: Vec<PathBuf> = store
+        .list_projects()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(dir, _, _)| PathBuf::from(dir))
+        .collect();
+    let (claude_projects, claude_bytes) = claude_md_block_usage(&project_dirs);
+    if claude_projects == 0 {
+        println!("  CLAUDE.md block  in no known project");
+    } else {
+        println!(
+            "  CLAUDE.md block  {claude_bytes} bytes in {claude_projects} project{}, ~{} tokens",
+            if claude_projects == 1 { "" } else { "s" },
+            approx_tokens(claude_bytes)
+        );
     }
 
     // ── Activity ────────────────────────────────────────────────────
