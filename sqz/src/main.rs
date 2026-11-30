@@ -1316,6 +1316,7 @@ fn cmd_compress(text: Option<String>, mode: &str, show_verify: bool, no_cache: b
     //   3. "stdin" (unknown source)
     if mode == "auto" && is_stdin {
         let label = cmd
+            .clone()
             .or_else(|| std::env::var("SQZ_CMD").ok())
             .unwrap_or_else(|| "stdin".to_string());
         let proxy = match CliProxy::new() {
@@ -1345,6 +1346,13 @@ fn cmd_compress(text: Option<String>, mode: &str, show_verify: bool, no_cache: b
 
     // Explicit mode override or positional text arg — use engine directly
     let engine = require_engine();
+
+    // The label is a pipeline setting, not a command. Log the caller's
+    // best known command instead, resolved the same way as the stdin path
+    // above, so stats group real commands rather than `auto`/`default`.
+    let label = cmd
+        .or_else(|| std::env::var("SQZ_CMD").ok())
+        .unwrap_or_else(|| "stdin".to_string());
 
     // Apply mode override if specified
     let result = match cli_proxy::catch_panic(|| match mode {
@@ -1384,7 +1392,7 @@ fn cmd_compress(text: Option<String>, mode: &str, show_verify: bool, no_cache: b
                 c.tokens_original,
                 c.tokens_compressed,
                 &c.stages_applied,
-                mode,
+                &label,
                 project_str.as_deref(),
             );
 
