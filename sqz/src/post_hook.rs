@@ -138,8 +138,8 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
                         )
                     };
                     let compressed = catch_panic(run).ok()?;
-                    let saved = text.len().saturating_sub(compressed.len()) / 4;
-                    if saved >= MIN_SAVING_TOKENS
+                    let saved = text.len().saturating_sub(compressed.len());
+                    if saved / 4 >= MIN_SAVING_TOKENS
                         && keeps_every_line(&text, &compressed)
                         && write_back_read(&mut response, compressed)
                     {
