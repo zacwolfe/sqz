@@ -723,7 +723,7 @@ the host or the protocol, not another pipeline stage.
 - Source code is no longer head/tail capped or passed to line-dropping stages (92ea96d, 51b20af, sqz_engine/src/pipeline.rs).
 - MCP `structuredContent` is now projected in `tools/call` and `resources/read` results, dropping bookkeeping keys such as `etag` and empty arrays (33d72c9, sqz-mcp/src/proxy.rs).
 - `Read` results are answered losslessly: only `file.content` is replaced, escape bytes are the only thing removed, `keeps_every_line` refuses any reply where a line moved, and structured data (`json`/`jsonc`/`jsonl`/`ndjson`/`yaml`/`yml`/`toml`/`ini`/`csv`/`tsv`/`xml`, or JSON content) is left byte exact (b22c4db, 6312d8b).
-- `sqz doctor` reports a Claude settings file that installs the hook without a required matcher, and stays quiet when no sqz hook is present at all (1ed3238, 1000200, sqz_engine/src/tool_hooks.rs).
+- `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its context overhead section, as bytes and as an estimated token count, and names how many projects carry it (0dba560, sqz/src/doctor.rs). On this machine that is 4,250 bytes in one project, about 1,063 tokens.
 
 ## Untapped opportunities (261129 survey)
 
