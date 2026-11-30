@@ -2132,7 +2132,7 @@ pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
         return Vec::new();
     };
-    
+
     // Doctor already reports a file with no sqz hook; only a file that
     // has one can be missing a matcher it should declare.
     let runs_under = |event: &str, args: &str| {
@@ -2147,7 +2147,7 @@ pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
     {
         return Vec::new();
     }
-    
+
     let mut missing = Vec::new();
     for (event, args, tool) in REQUIRED {
         let covered = root
