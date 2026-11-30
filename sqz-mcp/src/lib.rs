@@ -846,7 +846,8 @@ impl McpServer {
         let mut found = GrepResults::default();
         grep_walk(&root, pattern, regex.as_ref(), &limits, &mut found)?;
 
-        let raw = found.lines.join("\n");
+        let raw = group_grep_rows(&found.lines)
+            .unwrap_or_else(|| found.lines.join("\n"));
         let tokens_original = self.engine.count_tokens(&raw);
         let (compressed_data, tokens_compressed, stages) = self.compress_cached(&raw, tokens_original, true, true)?;
         self.log_compression(&request.tool_id, tokens_original, tokens_compressed, &stages);
@@ -1758,6 +1759,35 @@ fn grep_walk(
     }
 
     Ok(())
+}
+
+/// Group `path:lineno:text` rows under their file so a file with many
+/// hits is named once instead of on every line. Returns `None` when a
+/// row is not in that shape, so the caller keeps the ungrouped join.
+fn group_grep_rows(lines: &[String]) -> Option<String> {
+    let mut out = String::new();
+    let mut current: Option<&str> = None;
+    for row in lines {
+        let mut parts = row.splitn(3, ':');
+        let file = parts.next()?;
+        let lineno = parts.next()?;
+        let text = parts.next()?;
+        if lineno.is_empty() || !lineno.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if current != Some(file) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(file);
+            current = Some(file);
+        }
+        out.push_str("\n  ");
+        out.push_str(lineno);
+        out.push_str(": ");
+        out.push_str(text);
+    }
+    Some(out)
 }
 
 /// Caps for one `sqz_grep` call.
@@ -3441,7 +3471,7 @@ complexity_threshold = 0.4
         );
         // ripgrep-style output: `path:lineno:text`.
         assert!(
-            resp.output.contains("code.rs:2:"),
+            resp.output.contains("code.rs\n  2: "),
             "output must be grep-style path:lineno:text; got: {}",
             resp.output
         );
@@ -3535,7 +3565,8 @@ complexity_threshold = 0.4
         let (header, body) = first.split_once('\n').unwrap();
         assert!(header.contains("offset=0 matches=10"), "{header}");
         assert!(header.contains("truncated=true next_offset=10"), "{header}");
-        assert!(body.contains("many.txt:1:") && body.contains("many.txt:10:"), "{body}");
+        assert_eq!(body.matches("many.txt").count(), 1, "{body}");
+        assert!(body.contains("\n  1: ") && body.contains("\n  10: "), "{body}");
 
         let second = grep(&mut server, serde_json::json!({
             "pattern": "needle",
@@ -3546,8 +3577,8 @@ complexity_threshold = 0.4
         let (header, body) = second.split_once('\n').unwrap();
         assert!(header.contains("offset=10 matches=10"), "{header}");
         assert!(header.contains("truncated=true next_offset=20"), "{header}");
-        assert!(body.contains("many.txt:11:") && body.contains("many.txt:20:"), "{body}");
-        assert!(!body.contains("many.txt:10:") && !body.contains("many.txt:1:"), "{body}");
+        assert!(body.contains("\n  11: ") && body.contains("\n  20: "), "{body}");
+        assert!(!body.contains("\n  10: ") && !body.contains("\n  1: "), "{body}");
 
         let last = grep(&mut server, serde_json::json!({
             "pattern": "needle",
@@ -3559,7 +3590,22 @@ complexity_threshold = 0.4
         assert!(header.contains("offset=20 matches=5"), "{header}");
         assert!(header.contains("total_matches=25"), "a complete scan reports the total; got: {header}");
         assert!(!header.contains("truncated=true"), "{header}");
-        assert!(body.contains("many.txt:21:") && body.contains("many.txt:25:"), "{body}");
+        assert!(body.contains("\n  21: ") && body.contains("\n  25: "), "{body}");
+    }
+
+    #[test]
+    fn group_grep_rows_writes_the_path_once_per_block() {
+        let rows = vec![
+            "a.rs:3:let x = 1;".to_string(),
+            "a.rs:9:let y = 2;".to_string(),
+            "b.rs:1:mod b;".to_string(),
+        ];
+        let grouped = group_grep_rows(&rows).expect("grep rows are grouped");
+        assert_eq!(grouped, "a.rs\n  3: let x = 1;\n  9: let y = 2;\nb.rs\n  1: mod b;");
+        // A row that is not `path:lineno:text` keeps the caller's join.
+        let odd = vec!["C:/x/a.rs:3:let x = 1;".to_string()];
+        assert!(group_grep_rows(&odd).is_none());
+        assert!(group_grep_rows(&[]).expect("empty input groups to empty").is_empty());
     }
 
     fn grep(server: &mut McpServer, input: serde_json::Value) -> String {
@@ -3585,13 +3631,16 @@ complexity_threshold = 0.4
         let out = grep(&mut server, input.clone());
         let (header, body) = out.split_once('\n').unwrap();
         assert!(header.contains("matches=2 long_lines_clipped=1 (max_line_chars=400)]"), "{header}");
-        let first = body.lines().next().unwrap();
-        let shown = first.split_once("bundle.min.js:1:").map(|(_, s)| s).unwrap();
+        let mut rows = body.lines();
+        let head = rows.next().unwrap();
+        assert!(head.ends_with("bundle.min.js"), "{body}");
+        let first = rows.next().unwrap();
+        let shown = first.strip_prefix("  1: ").unwrap();
         assert_eq!(
             shown,
             format!("…{}needle_here{}… [line clipped: 6011 chars]", "é".repeat(194), "ü".repeat(195))
         );
-        assert!(body.contains("bundle.min.js:2:short needle_here line"), "{body}");
+        assert!(body.contains("\n  2: short needle_here line"), "{body}");
 
         // 0 lifts both caps. A fresh store so the reply isn't a delta
         // against the clipped result.
