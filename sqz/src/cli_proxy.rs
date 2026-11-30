@@ -345,7 +345,7 @@ impl CliProxy {
                         eprintln!("{note}");
                     }
                     self.maybe_log_rerun_regret(cmd, &hit, output);
-                    self.log_dedup_hit(cmd, output);
+                    self.log_dedup_hit(cmd, output, Some(&hit.hash));
                     return hit.inline_ref;
                 }
             }
@@ -362,7 +362,7 @@ impl CliProxy {
                         eprintln!("{note}");
                     }
                     self.maybe_log_rerun_regret(cmd, &hit, output);
-                    self.log_dedup_hit(cmd, output);
+                    self.log_dedup_hit(cmd, output, Some(&hit.hash));
                     return hit.inline_ref;
                 }
             }
@@ -380,7 +380,7 @@ impl CliProxy {
                     if !quiet() {
                         eprintln!("{note}");
                     }
-                    self.log_slice_hit(cmd, output, &hit);
+                    self.log_slice_hit(cmd, output, &hit, Some(&hit.hash));
                     return hit.inline_ref;
                 }
             }
@@ -667,7 +667,7 @@ impl CliProxy {
     /// path uses (cli_proxy.rs line ~161). Switching both paths to real
     /// tiktoken counts is a separate follow-up; using the same heuristic
     /// keeps the reporting internally consistent.
-    fn log_dedup_hit(&self, cmd: &str, output: &str) {
+    fn log_dedup_hit(&self, cmd: &str, output: &str, hash: Option<&str>) {
         let tokens_original = (output.len() as u32 + 3) / 4;
         const DEDUP_REF_TOKENS: u32 = 13;
         let project = std::env::current_dir().ok();
@@ -681,7 +681,7 @@ impl CliProxy {
         );
     }
 
-    fn log_slice_hit(&self, cmd: &str, output: &str, hit: &sqz_engine::SliceHit) {
+    fn log_slice_hit(&self, cmd: &str, output: &str, hit: &sqz_engine::SliceHit, hash: Option<&str>) {
         let tokens_original = (output.len() as u32 + 3) / 4;
         let project = std::env::current_dir().ok();
         let project_str = project.as_ref().map(|p| p.to_string_lossy().to_string());

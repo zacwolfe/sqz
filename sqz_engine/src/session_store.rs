@@ -1831,7 +1831,8 @@ impl SessionStore {
         Ok(result)
     }
 
-    /// Per-command breakdown: group compression_log by mode.
+    /// Per-command breakdown, grouped by the recorded command label
+    /// (`cmd_full`); rows written before the label change fall back to mode.
     pub fn per_command_breakdown(&self) -> Result<Vec<(String, u64, u64, u32)>> {
         let mut stmt = self
             .db
