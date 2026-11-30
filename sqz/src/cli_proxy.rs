@@ -679,6 +679,7 @@ impl CliProxy {
             &["dedup".to_string()],
             cmd,
             project_str.as_deref(),
+            hash,
         );
     }
 
@@ -692,6 +693,7 @@ impl CliProxy {
             &["slice".to_string()],
             cmd,
             project_str.as_deref(),
+            hash,
         );
     }
 
