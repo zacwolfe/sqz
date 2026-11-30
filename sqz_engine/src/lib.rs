@@ -180,8 +180,9 @@ pub use codex_integration::{
     remove_codex_mcp_config, sqz_guidance, GuidanceBlock, GuidanceChange,
 };
 pub use claude_md_integration::{
-    claude_mcp_config_managed, claude_md_block_outdated, claude_md_guidance_block, claude_md_guidance_state,
-    claude_md_has_guidance, claude_md_path, claude_user_json_path, install_claude_md_guidance,
+    claude_mcp_config_managed, claude_md_block_bytes, claude_md_block_outdated,
+    claude_md_guidance_block, claude_md_guidance_state, claude_md_has_guidance,
+    claude_md_path, claude_user_json_path, install_claude_md_guidance,
     install_claude_mcp_config, refresh_claude_md_guidance, remove_claude_md_guidance,
     remove_claude_mcp_config,
 };

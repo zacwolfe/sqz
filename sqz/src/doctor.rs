@@ -992,7 +992,8 @@ pub fn run(fix: bool) -> i32 {
         print_guidance(&clients.join(", "), &guidance_block_copies(&path, &file));
     }
 
-    // Add CLAUDE.md block usage info here
+        // This is a test file for sqz.
+
     let project_dirs: Vec<PathBuf> = store
         .list_projects()
         .unwrap_or_default()
