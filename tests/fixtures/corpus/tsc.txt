@@ -12,3 +12,515 @@ src/other.ts:25:10 - error TS2345: Argument of type 'string' is not assignable t
 Found 2 errors. Compilation failed.
 
 TypeScript compilation failed with 2 errors.
+src/file_0.ts:36:21 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  14 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_1.ts:30:38 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  34 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_2.ts:12:8 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  47 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_3.ts:47:19 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  41 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_4.ts:16:14 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  39 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_5.ts:41:22 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  12 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_6.ts:42:32 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  24 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_7.ts:16:26 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  31 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_8.ts:46:18 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  37 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_9.ts:30:35 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  22 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_10.ts:10:17 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  39 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_11.ts:5:17 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  8 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_12.ts:25:36 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  26 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_13.ts:1:5 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  13 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_14.ts:17:32 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  30 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_15.ts:36:38 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  18 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_16.ts:33:37 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  27 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_17.ts:13:18 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  4 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_18.ts:28:41 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  32 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_19.ts:39:7 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  31 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_20.ts:28:25 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  21 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_21.ts:8:9 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  12 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_22.ts:8:24 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  49 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_23.ts:4:3 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  5 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_24.ts:18:7 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  36 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_25.ts:35:18 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  9 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_26.ts:7:48 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  44 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_27.ts:28:14 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  3 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_28.ts:43:37 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  4 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_29.ts:1:8 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  22 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_30.ts:40:47 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  18 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_31.ts:19:28 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  16 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_32.ts:15:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  40 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_33.ts:39:37 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  49 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_34.ts:18:36 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  23 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_35.ts:16:10 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  2 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_36.ts:36:38 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  21 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_37.ts:49:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  11 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_38.ts:25:14 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  35 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_39.ts:40:2 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  11 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_40.ts:6:37 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  48 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_41.ts:40:18 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  32 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_42.ts:8:7 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  16 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_43.ts:27:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  16 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_44.ts:30:40 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  11 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_45.ts:12:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  18 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_46.ts:7:1 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  16 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_47.ts:43:20 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  28 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_48.ts:38:39 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  25 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_49.ts:29:14 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  15 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_50.ts:7:6 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  27 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_51.ts:46:29 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  29 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_52.ts:10:48 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  25 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_53.ts:40:49 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  25 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_54.ts:2:35 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  49 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_55.ts:18:14 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  44 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_56.ts:32:28 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  34 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_57.ts:22:21 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  2 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_58.ts:32:33 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  40 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_59.ts:25:29 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  39 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_60.ts:14:24 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  10 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_61.ts:46:5 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  39 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_62.ts:45:44 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  25 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_63.ts:11:26 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  14 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_64.ts:14:21 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  23 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_65.ts:26:18 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  16 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_66.ts:46:19 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  15 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_67.ts:25:39 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  31 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_68.ts:2:44 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  37 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_69.ts:16:42 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  45 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_70.ts:5:29 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  46 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_71.ts:2:25 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  37 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_72.ts:23:24 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  25 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_73.ts:2:32 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  28 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_74.ts:47:29 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  28 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_75.ts:6:28 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  17 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_76.ts:23:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  18 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_77.ts:24:17 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  31 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_78.ts:11:11 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  15 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_79.ts:38:42 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  34 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_80.ts:39:34 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  13 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_81.ts:3:25 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  24 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_82.ts:4:49 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  15 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_83.ts:6:46 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  11 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_84.ts:6:40 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  45 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_85.ts:36:4 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  17 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_86.ts:6:34 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  17 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_87.ts:29:10 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  19 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_88.ts:10:28 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  18 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_89.ts:12:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  27 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_90.ts:20:11 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  34 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_91.ts:5:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  6 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_92.ts:40:4 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  37 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_93.ts:42:48 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  12 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_94.ts:19:36 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  31 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_95.ts:28:11 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  16 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_96.ts:2:13 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  39 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_97.ts:46:5 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  5 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_98.ts:50:7 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  18 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_99.ts:12:35 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  8 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_100.ts:50:30 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  36 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_101.ts:49:24 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  47 |     processValue('invalid');
+         |            ~~~~~~~~~~~~
+       |            This expression is not callable.
+
+src/file_102.ts:12:10 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.
+  35 |     processValue('invalid

@@ -32,19 +32,13 @@ jobs:
         run: |
           python3 -I scripts/audit/transcripts.py --self-test
 
-      - name: Generate corpus fixtures
-        run: |
-          python3 -I scripts/audit/gen_corpus.py
-
-      - name: Verify corpus determinism
+      - name: Verify corpus fixtures current and deterministic
         run: |
           python3 -I scripts/audit/gen_corpus.py
           git diff --exit-code tests/fixtures/corpus/
 
       - name: Build sqz
-        run: |
-          cargo build -p sqz-cli --offline > /tmp/build.log 2>&1
-          echo "build exit=$?" | tail -1
+        run: cargo build -p sqz-cli --offline
 
       - name: Run corpus audit
         run: |

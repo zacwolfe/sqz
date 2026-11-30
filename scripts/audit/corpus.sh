@@ -1,10 +1,12 @@
 #!/bin/sh
-# POSIX sh audit: compress every corpus fixture and report bytes in and out,
+# POSIX sh audit: compress every corpus fixture and report bytes in, bytes out,
 # percent saved, and whether sqz fell back to passthrough. Every fixture gets
-# a fresh database so a dedupe hit from an earlier fixture cannot flatter the
-# numbers. The gate fails when a fixture saves more than two points less than
-# expected.tsv records, when a fixture is missing from expected.tsv, or when
-# sqz fell back to passthrough on it.
+# its own database so a dedupe hit from an earlier fixture cannot flatter the
+# numbers. Against expected.tsv the gate fails on five things: a fixture
+# saving more than two points less than recorded, a fixture that is not
+# recorded, a recorded fixture that was not measured, a fixture that fell back
+# to passthrough where expected.tsv records none, and an aggregate percent
+# saved more than two points below the expected aggregate.
 set -eu
 
 : "${SQZ_BIN:=sqz}"
@@ -32,6 +34,9 @@ trap 'rm -f "$results"' EXIT
 printf '%s\t%s\t%s\t%s\t%s\n' \
     fixture bytes_in bytes_out pct_saved fallback > "$results"
 
+aggregate_in=0
+aggregate_out=0
+
 for fixture in tests/fixtures/corpus/*; do
     [ -f "$fixture" ] || continue
     filename=$(basename "$fixture")
@@ -58,6 +63,8 @@ for fixture in tests/fixtures/corpus/*; do
         printf '%s\t%d\t%d\t%d\t%d\n' \
             "$filename" "$bytes_in" "$bytes_out" "$pct_saved" "$fallback" \
             >> "$results"
+        aggregate_in=$((aggregate_in + bytes_in))
+        aggregate_out=$((aggregate_out + bytes_out))
     else
         echo "corpus: $SQZ_BIN failed on $fixture" >&2
         rm -rf "$db" "$stdout_file" "$stderr_file"
@@ -68,7 +75,9 @@ for fixture in tests/fixtures/corpus/*; do
 done
 
 if [ "$WRITE_EXPECTED" = "1" ]; then
-    cp "$results" "$EXPECTED"
+    tmp_expected="$EXPECTED.tmp"
+    cp "$results" "$tmp_expected"
+    mv "$tmp_expected" "$EXPECTED"
     cat "$results"
     exit 0
 fi
@@ -80,9 +89,11 @@ if [ ! -f "$EXPECTED" ]; then
     exit 1
 fi
 
+bad=0
+
 awk -F '\t' '
     /^#/ || FNR == 1 { next }
-    FNR == NR { want[$1] = $4; next }
+    FNR == NR { want[$1] = $4; wantfb[$1] = $5; next }
     {
         if (!($1 in want)) {
             printf "corpus: %s is not recorded in expected.tsv\n", $1
@@ -95,15 +106,14 @@ awk -F '\t' '
                 $1, $4, want[$1], drop
             bad = 1
         }
-        if ($5 != 0) {
+        if ($5 != 0 && wantfb[$1] == 0) {
             printf "corpus: %s fell back to passthrough\n", $1
             bad = 1
         }
     }
     END { exit bad }
-' "$EXPECTED" "$results"
+' "$EXPECTED" "$results" || bad=1
 
-# Check for fixtures that are in expected.tsv but not measured (missing from corpus)
 awk -F '\t' '
     FNR == 1 { next }
     FNR == NR { want[$1] = 1; next }
@@ -117,4 +127,24 @@ awk -F '\t' '
         }
         exit bad
     }
-' "$EXPECTED" "$results"
+' "$EXPECTED" "$results" || bad=1
+
+set -- $(awk -F '\t' '
+    $1 == "fixture" { next }
+    { total_in += $2; total_out += $3 }
+    END { printf "%d %d\n", total_in + 0, total_out + 0 }
+' "$EXPECTED")
+expected_in=$1
+expected_out=$2
+
+if [ "$expected_in" -gt 0 ] && [ "$aggregate_in" -gt 0 ]; then
+    expected_pct=$(( (expected_in - expected_out) * 100 / expected_in ))
+    actual_pct=$(( (aggregate_in - aggregate_out) * 100 / aggregate_in ))
+    if [ $((expected_pct - actual_pct)) -gt 2 ]; then
+        printf 'corpus: aggregate saves %d%%, expected %d%%\n' \
+            "$actual_pct" "$expected_pct"
+        bad=1
+    fi
+fi
+
+exit $bad

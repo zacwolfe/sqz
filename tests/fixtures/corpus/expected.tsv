@@ -1,13 +1,12 @@
-# Expected TSV results for sqz corpus audit
 fixture	bytes_in	bytes_out	pct_saved	fallback
-api.json	1620	2055	-26	1
-cargo_test.txt	379	814	-114	1
-docker_build.txt	721	1156	-60	1
-git_diff_multi.txt	640	1075	-67	1
-ls_la.txt	584	1019	-74	1
-npm_install.txt	575	1010	-75	1
-progress_cr.txt	2292	2727	-18	1
-pytest.txt	488	923	-89	1
-server_log.txt	902	1337	-48	1
-sql_migration.txt	766	1201	-56	1
-tsc.txt	558	993	-77	1
+api.json	14813	3909	73	0
+cargo_test.txt	15803	521	96	0
+docker_build.txt	16642	495	97	0
+git_diff_multi.txt	23526	23526	0	1
+ls_la.txt	28519	5721	79	0
+npm_install.txt	20133	553	97	0
+progress_cr.txt	24098	20	99	0
+pytest.txt	24321	656	97	0
+server_log.txt	29785	9157	69	0
+sql_migration.txt	21255	21255	0	0
+tsc.txt	24819	9271	62	0

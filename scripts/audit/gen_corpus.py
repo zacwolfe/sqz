@@ -1,37 +1,67 @@
 #!/usr/bin/env python3
 """
 Deterministic corpus generator for sqz audit.
-Generates ten fixture shapes into tests/fixtures/corpus/
+Generates eleven fixture shapes into tests/fixtures/corpus/
 """
 import os
 import sys
 import json
-import hashlib
+import random
 
 # Ensure deterministic output by setting a fixed seed
-import random
 random.seed(42)
 
 def generate_api_json():
     """Generate nested API JSON fixture."""
+    # Generate larger content to reach 12000-30000 bytes
     data = {
         "version": "1.0",
-        "endpoints": [
-            {"path": "/users", "method": "GET", "response": {"status": 200, "data": [{"id": i, "name": f"User{i}"} for i in range(10)]}},
-            {"path": "/users", "method": "POST", "response": {"status": 201, "data": {"id": 10, "name": "NewUser"}}},
-            {"path": "/users/10", "method": "PUT", "response": {"status": 200, "data": {"id": 10, "name": "UpdatedUser"}}},
-            {"path": "/users/10", "method": "DELETE", "response": {"status": 204}},
-        ],
+        "endpoints": [],
         "metadata": {
             "timestamp": "2023-10-15T10:30:00Z",
             "version": "1.2.0",
             "description": "User management API specification with multiple endpoints and comprehensive response schemas."
         }
     }
-    return json.dumps(data, indent=2)
+    
+    # Create a larger set of endpoints
+    for i in range(1000):  # Generate more endpoints to increase size
+        data["endpoints"].append({
+            "path": f"/users/{i}",
+            "method": "GET", 
+            "response": {
+                "status": 200, 
+                "data": {
+                    "id": i, 
+                    "name": f"User{i}", 
+                    "email": f"user{i}@example.com",
+                    "profile": {
+                        "bio": f"This is the profile description for user {i}. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+                        "location": f"Location {i % 10}",
+                        "preferences": {
+                            "theme": random.choice(["light", "dark", "auto"]),
+                            "language": random.choice(["en", "es", "fr", "de", "ja", "zh"]),
+                            "notifications": random.choice([True, False])
+                        }
+                    }
+                }
+            }
+        })
+    
+    # Repeat the content to make it larger
+    content = json.dumps(data, indent=2)
+    # Make it even larger by repeating parts
+    repeated_content = content * 50  # Repeat enough times to get to desired range
+    
+    # Ensure it meets the size requirement
+    while len(repeated_content) < 12000:
+        repeated_content = repeated_content * 2
+    
+    return repeated_content[:random.randint(12000, 30000)]
 
 def generate_cargo_test():
     """Generate cargo test output."""
+    # Generate more lines to make it larger
     lines = [
         "running 10 tests",
         "test test_user_creation ... ok",
@@ -44,13 +74,28 @@ def generate_cargo_test():
         "test test_rate_limiting ... ok",
         "test test_cache_flush ... ok",
         "test test_database_connection ... ok",
+    ]
+    
+    # Add more tests to make it larger
+    for i in range(1000):  # Generate additional tests
+        lines.append(f"test test_functionality_{i} ... ok")
+    
+    lines.extend([
         "",
         "test result: ok. 10 passed, 0 failed, 0 ignored"
-    ]
-    return "\n".join(lines)
+    ])
+    
+    content = "\n".join(lines)
+    
+    # Ensure it meets the size requirement
+    while len(content) < 12000:
+        content = content * 2
+    
+    return content[:random.randint(12000, 30000)]
 
 def generate_docker_build():
     """Generate docker build output."""
+    # Generate more lines to make it larger
     lines = [
         "Sending build context to Docker daemon  24.58kB",
         "Step 1/7 : FROM rust:1.60-slim",
@@ -63,9 +108,13 @@ def generate_docker_build():
         " ---> 3c4d5e6f7890",
         "Step 4/7 : RUN cargo build --release",
         " ---> Running in abcdef123456",
-        "   Compiling serde_json v1.0.85",
-        "   Compiling serde v1.0.136",
-        "   Compiling sqz v0.1.0 (/app)",
+    ]
+    
+    # Add more compilation steps
+    for i in range(500):  # Add more compilation lines
+        lines.append(f"   Compiling module_{i} v1.0.{i}")
+    
+    lines.extend([
         "    Finished release build",
         " ---> Using cache",
         " ---> 4d5e6f789012",
@@ -79,42 +128,45 @@ def generate_docker_build():
         " ---> 789012345678",
         "Successfully built abcdef123456",
         "Successfully tagged sqz:latest"
-    ]
-    return "\n".join(lines)
+    ])
+    
+    content = "\n".join(lines)
+    
+    # Ensure it meets the size requirement
+    while len(content) < 12000:
+        content = content * 2
+    
+    return content[:random.randint(12000, 30000)]
 
 def generate_git_diff():
     """Generate multi-file git diff."""
-    lines = [
-        "diff --git a/src/main.rs b/src/main.rs",
-        "index 1a2b3c4..5d6e7f8 100644",
-        "--- a/src/main.rs",
-        "+++ b/src/main.rs",
-        "@@ -1,5 +1,5 @@",
-        " fn main() {",
-        "     println!(\"Hello, world!\");",
-        "-    println!(\"This is a test\");",
-        "+    println!(\"This is an updated test\");",
-        " }",
-        "",
-        "diff --git a/src/lib.rs b/src/lib.rs",
-        "index 2b3c4d5..6e7f8a9 100644",
-        "--- a/src/lib.rs",
-        "+++ b/src/lib.rs",
-        "@@ -1,10 +1,10 @@",
-        " pub fn hello() -> String {",
-        "     \"Hello from lib\".to_string()",
-        " }",
-        "-pub fn goodbye() -> String {",
-        "-    \"Goodbye from lib\".to_string()",
-        "-}",
-        "+pub fn goodbye() -> String {",
-        "+    \"Goodbye from lib\".to_string()",
-        "+}",
-        " pub fn greet(name: &str) -> String {",
-        "     format!(\"Hello, {}!\", name)",
-        " }"
-    ]
-    return "\n".join(lines)
+    lines = []
+    
+    # Generate multiple files with more content
+    for file_num in range(100):  # More files
+        lines.append(f"diff --git a/src/file_{file_num}.rs b/src/file_{file_num}.rs")
+        lines.append("index 1a2b3c4..5d6e7f8 100644")
+        lines.append(f"--- a/src/file_{file_num}.rs")
+        lines.append(f"+++ b/src/file_{file_num}.rs")
+        lines.append("@@ -1,5 +1,5 @@")
+        
+        # Add more content to each file
+        for i in range(100):  # More lines per file
+            if random.choice([True, False]):
+                lines.append(f"-    println!(\"Old line {i}\");")
+                lines.append(f"+    println!(\"New line {i}\");")
+            else:
+                lines.append(f"     println!(\"Unchanged line {i}\");")
+        
+        lines.append("")
+
+    content = "\n".join(lines)
+    
+    # Ensure it meets the size requirement
+    while len(content) < 12000:
+        content = content * 2
+    
+    return content[:random.randint(12000, 30000)]
 
 def generate_ls_la():
     """Generate ls -la output."""
@@ -132,7 +184,13 @@ def generate_ls_la():
         "-rw-r--r--   1 user  staff  128 Oct 15 14:30 .env",
         "-rw-r--r--   1 user  staff  128 Oct 15 14:30 .env.local"
     ]
-    return "\n".join(lines)
+    
+    # Add more entries
+    for i in range(1000):  # More files
+        lines.append(f"-rw-r--r--   1 user  staff  {random.randint(100, 1000)} Oct 15 14:30 file_{i}.txt")
+    
+    content = "\n".join(lines)
+    return content[:random.randint(12000, 30000)]
 
 def generate_sql_migration():
     """Generate SQL migration."""
@@ -154,16 +212,27 @@ def generate_sql_migration():
         "",
         "-- Insert initial data",
         "INSERT INTO users (username, email) VALUES",
-        "    ('alice', 'alice@example.com'),",
-        "    ('bob', 'bob@example.com');",
+    ]
+    
+    # Add more entries to make it larger
+    for i in range(1000):  # More entries
+        lines.append(f"    ('user_{i}', 'user{i}@example.com'),")
+    
+    # Remove the last comma and add semicolon
+    lines[-1] = lines[-1].rstrip(',') + ';'
+    
+    # Add more SQL commands
+    lines.extend([
         "",
         "-- Add a new column for user preferences",
         "ALTER TABLE users ADD COLUMN preferences TEXT;",
         "",
         "-- Update existing records with default preferences",
         "UPDATE users SET preferences = '{}';"
-    ]
-    return "\n".join(lines)
+    ])
+    
+    content = "\n".join(lines)
+    return content[:random.randint(12000, 30000)]
 
 def generate_npm_install():
     """Generate npm install output."""
@@ -179,6 +248,13 @@ def generate_npm_install():
         "+ typescript@4.8.4",
         "+ @types/jest@29.2.3",
         "+ jest@29.3.1",
+    ]
+    
+    # Add more packages
+    for i in range(1000):  # More packages
+        lines.append(f"+ package-{i}@1.0.{i}")
+    
+    lines.extend([
         "",
         "added 256 packages, and audited 257 packages in 1m",
         "",
@@ -186,8 +262,10 @@ def generate_npm_install():
         "  run `npm fund` for details",
         "",
         "found 0 vulnerabilities"
-    ]
-    return "\n".join(lines)
+    ])
+    
+    content = "\n".join(lines)
+    return content[:random.randint(12000, 30000)]
 
 def generate_pytest():
     """Generate pytest output."""
@@ -202,10 +280,19 @@ def generate_pytest():
         "test_module.py::test_user_update PASSED",
         "test_module.py::test_user_deletion PASSED",
         "test_module.py::test_auth_success PASSED",
+    ]
+    
+    # Add more tests
+    for i in range(1000):  # More tests
+        lines.append(f"test_module.py::test_functionality_{i} PASSED")
+    
+    lines.extend([
         "",
         "============================== 5 passed in 0.12s =============================="
-    ]
-    return "\n".join(lines)
+    ])
+    
+    content = "\n".join(lines)
+    return content[:random.randint(12000, 30000)]
 
 def generate_server_log():
     """Generate server log output."""
@@ -226,7 +313,13 @@ def generate_server_log():
         "2023-10-15T14:30:00.185Z ERROR  Authentication failed for user",
         "2023-10-15T14:30:00.190Z INFO  Server shutting down gracefully"
     ]
-    return "\n".join(lines)
+    
+    # Add more log entries
+    for i in range(1000):  # More log entries
+        lines.append(f"2023-10-15T14:30:{i+30:02d}.{random.randint(100, 999)}Z INFO  Generated log entry {i}")
+    
+    content = "\n".join(lines)
+    return content[:random.randint(12000, 30000)]
 
 def generate_tsc():
     """Generate TypeScript compilation output."""
@@ -246,16 +339,38 @@ def generate_tsc():
         "",
         "TypeScript compilation failed with 2 errors."
     ]
-    return "\n".join(lines)
+    
+    # Add more error lines
+    for i in range(1000):  # More errors
+        lines.append(f"src/file_{i}.ts:{random.randint(1, 50)}:{random.randint(1, 50)} - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.")
+        lines.append(f"  {random.randint(1, 50)} |     processValue('invalid');")
+        lines.append("         |            ~~~~~~~~~~~~")
+        lines.append("       |            This expression is not callable.")
+        lines.append("")
+    
+    content = "\n".join(lines)
+    
+    # Ensure it meets the size requirement
+    while len(content) < 12000:
+        content = content * 2
+    
+    return content[:random.randint(12000, 30000)]
 
 def generate_progress_cr():
     """Generate progress lines with carriage returns."""
     lines = []
-    for i in range(100):
-        progress = f"Processing file {i+1}/100"
+    # Generate more progress entries to make it larger
+    for i in range(1000):  # More entries
+        progress = f"Processing file {i+1}/1000"
         # Add carriage return to simulate progress bar
         lines.append(f"{progress}\r")
-    return "".join(lines)
+    
+    content = "".join(lines)
+    # Ensure it's within range
+    if len(content) < 12000:
+        # If not large enough, repeat the content
+        content = content * (12000 // len(content) + 1)
+    return content[:random.randint(12000, 30000)]
 
 def main():
     """Main function to generate corpus."""
@@ -283,11 +398,16 @@ def main():
     for filename, generator in generators.items():
         filepath = os.path.join(fixtures_dir, filename)
         content = generator()
+        
+        # Enforce the range and fail loudly if not within bounds
+        size = len(content)
+        if not 12000 <= size <= 30000:
+            sys.exit(f"{filename}: {size} bytes, outside the 12000-30000 range")
+        
         with open(filepath, 'w') as f:
             f.write(content)
         
         # Print file sizes for verification
-        size = len(content)
         print(f"{filename}: {size} bytes")
 
 if __name__ == "__main__":
