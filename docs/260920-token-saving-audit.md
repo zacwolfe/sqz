@@ -754,16 +754,22 @@ and is answered literally when the caller asks for it or when the file's hash ha
 changed. That is a protocol decision rather than a compression tweak, which is
 why it has stayed open.
 
-**The largest results are skipped.** `post_tool_use_output_limit()`
-(`tool_hooks.rs:2534`) defaults to 30000 chars, and both hooks bail out above it
-rather than below: `bash_post_tool_use_target` returns `None` when `stdout` or
-`stderr` is long (`:2563`), and `read_post_tool_use_target` returns `None` when
-`len >= post_tool_use_output_limit()` (`:2598`). Those are the payloads where the
-tail dominates, so the cut lands on the exact shape this document opens with. The
-in-code justification, that Claude Code has already cut the result and shows only
-a preview, is an assumption nobody has measured: a 100 KB dump still costs the
-model whatever truncated form it is shown. Neither hook helps a command that
-cannot be piped, and neither helps a piped chain under `sqz init` in default mode.
+**The truncation bail-out is gone.** There is no `post_tool_use_output_limit`
+symbol anywhere in the tree. A function of that name existed only between
+`c8910d5` and `7d817b9`, and `7d817b9 fix(hooks): compress PostToolUse output
+past the truncation limit` deleted it, on the argument that a result the host
+has already cut is still worth compressing. Both commits are ancestors of
+`HEAD`. At `HEAD` the two hooks decline for other reasons only:
+`bash_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2599`) skips an
+already-`sqz` command, an image, an interruption, or a response with no
+`stdout`, and `read_post_tool_use_target` (`:2638`) skips a `Read` shorter
+than `READ_HOOK_MIN_CHARS = 2_000` (`:2627`), the shortest result worth
+replacing. Neither is a ceiling, so the largest results are exactly what both
+hooks take. What survives from the earlier reading is the bound on the win: a
+100 KB dump still costs the model whatever truncated form the host shows it,
+so the host's cut, not sqz's output size, is what limits the saving here.
+Neither hook helps a command that cannot be piped, and neither helps a piped
+chain under `sqz init` in default mode.
 
 **The `Read` path is uncapped.** `sqz/src/cli_proxy.rs:391` sends lossless output
 through `compress_lossless` with no `size_cap`, so `DEFAULT_MAX_TOKENS: u32 =
