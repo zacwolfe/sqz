@@ -3304,7 +3304,7 @@ fn cmd_discover(days: u32) {
         }
     };
 
-    println!("sqz discover — missed savings analysis (last {} days)", days);
+    println!("sqz discover — savings analysis (all time, {} days)", days);
     println!("{}", "─".repeat(50));
 
     if stats.total_compressions == 0 {
