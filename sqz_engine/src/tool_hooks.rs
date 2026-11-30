@@ -2094,6 +2094,63 @@ fn hook_runs_sqz(hook: &serde_json::Value, args: &str) -> bool {
         .is_some_and(|c| sqz_command_binary(c, args).is_some())
 }
 
+/// Tool names a Claude Code hook entry's `matcher` covers, lowercased.
+///
+/// Claude Code matches `matcher` against the tool name, `|`-separated and
+/// case-insensitively, so `"Bash|Read"` covers both `bash` and `read`.
+fn matcher_names(matcher: &str) -> Vec<String> {
+    matcher
+        .split('|')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Whether a Claude Code hook `matcher` value covers `tool`.
+pub fn matcher_names_tool(matcher: &str, tool: &str) -> bool {
+    let tool = tool.to_ascii_lowercase();
+    matcher_names(matcher).iter().any(|t| *t == tool)
+}
+
+/// The `(event, tool)` pairs sqz's hook entries must name but the file's
+/// own entries do not, as `"Event Tool"` strings.
+///
+/// An install from before the `Read` was added to PostToolUse's
+/// `"Bash|Read"` still compresses Bash output but never compresses a file
+/// read, and the read path is where most of the savings come from. A file
+/// that cannot be read or parsed reports nothing rather than guessing.
+pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
+    const REQUIRED: [(&str, &str, &str); 4] = [
+        ("PreToolUse", "hook claude", "Bash"),
+        ("PreToolUse", "hook claude", "PowerShell"),
+        ("PostToolUse", "hook claude-post", "Bash"),
+        ("PostToolUse", "hook claude-post", "Read"),
+    ];
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    for (event, args, tool) in REQUIRED {
+        let covered = root
+            .pointer(&format!("/hooks/{event}"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|entries| {
+                entries.iter().any(|e| {
+                    hook_entry_runs_sqz(e, args)
+                        && e.get("matcher")
+                            .and_then(|m| m.as_str())
+                            .is_some_and(|m| matcher_names_tool(m, tool))
+                })
+            });
+        if !covered {
+            missing.push(format!("{event} {tool}"));
+        }
+    }
+    missing
+}
 /// Drop sqz's `args` commands and the entries left without one; true when any went.
 fn remove_sqz_hook_commands(arr: &mut Vec<serde_json::Value>, args: &str) -> bool {
     let mut removed = false;
@@ -4855,6 +4912,70 @@ mod issue_11_tool_filter_tests {
             "skip cursor should not skip cline"
         );
     }
+    #[test]
+    fn matcher_names_tool_splits_on_pipe_and_ignores_case() {
+        assert!(matcher_names_tool("Bash|Read", "Read"));
+        assert!(matcher_names_tool("bash|powershell", "PowerShell"));
+        assert!(matcher_names_tool(" Bash | Read ", "read"));
+        assert!(!matcher_names_tool("Bash|PowerShell", "Read"));
+        assert!(!matcher_names_tool("", "Bash"));
+    }
+
+    #[test]
+    fn claude_settings_missing_matchers_reports_the_read_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash|PowerShell",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude"
+                    }]
+                }],
+                "PostToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude-post"
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            claude_settings_missing_matchers(&path),
+            vec!["PostToolUse Read".to_string()]
+        );
+    }
+
+    #[test]
+    fn claude_settings_missing_matchers_is_empty_for_a_current_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash|PowerShell",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude"
+                    }]
+                }],
+                "PostToolUse": [{
+                    "matcher": "Bash|Read",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude-post"
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(claude_settings_missing_matchers(&path).is_empty());
+    }
+
 }
 
 #[cfg(test)]
