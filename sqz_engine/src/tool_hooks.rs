@@ -2133,21 +2133,18 @@ pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
         return Vec::new();
     };
     
-    // If there are no sqz hooks at all in the file, return nothing.
-    // This prevents false positives where doctor says "hook never fires for some tools"
-    // when actually there's no hook yet to fire.
-    if !root
-        .pointer("/hooks")
-        .and_then(|v| v.as_object())
-        .is_some_and(|hooks_obj| {
-            hooks_obj.values().any(|entries| {
-                entries
-                    .as_array()
-                    .is_some_and(|arr| arr.iter().any(|e| {
-                        hook_entry_runs_sqz(e, "hook claude") || hook_entry_runs_sqz(e, "hook claude-post")
-                    }))
+    // Doctor already reports a file with no sqz hook; only a file that
+    // has one can be missing a matcher it should declare.
+    let runs_under = |event: &str, args: &str| {
+        root.pointer(&format!("/hooks/{event}"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|entries| {
+                entries.iter().any(|e| hook_entry_runs_sqz(e, args))
             })
-        }) {
+    };
+    if !runs_under("PreToolUse", "hook claude")
+        && !runs_under("PostToolUse", "hook claude-post")
+    {
         return Vec::new();
     }
     
