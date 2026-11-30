@@ -992,8 +992,6 @@ pub fn run(fix: bool) -> i32 {
         print_guidance(&clients.join(", "), &guidance_block_copies(&path, &file));
     }
 
-        // This is a test file for sqz.
-
     let project_dirs: Vec<PathBuf> = store
         .list_projects()
         .unwrap_or_default()
@@ -1439,5 +1437,23 @@ mod tests {
             p.message.contains("never fires for some tools") &&
                 p.message.contains("PostToolUse Read")
         }), "{problems:?}");
+    }
+
+    #[test]
+    fn claude_md_block_usage_totals_known_projects() {
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let block = sqz_engine::claude_md_guidance_block("/usr/bin/sqz");
+        let content = format!("intro\n{block}");
+        std::fs::write(one.path().join("CLAUDE.md"), &content).unwrap();
+        let expected = sqz_engine::claude_md_block_bytes(one.path()).unwrap();
+        assert!(expected > 0);
+        let projects = vec![
+            one.path().to_path_buf(),
+            two.path().to_path_buf(),
+            one.path().join("gone"),
+        ];
+        assert_eq!(claude_md_block_usage(&projects), (1, expected));
+        assert_eq!(claude_md_block_usage(&[]), (0, 0));
     }
 }
