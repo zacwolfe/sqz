@@ -121,6 +121,9 @@ pub struct Managed {
     pub missing_binaries: Vec<String>,
     /// Hook files an older sqz wrote that current sqz no longer uses.
     pub legacy_hooks: Vec<String>,
+    /// Claude Code settings files whose sqz hook misses a required
+    /// matcher, as `file (Event Tool)`.
+    pub claude_missing_matchers: Vec<String>,
     /// The project's `.gemini/settings.json` is not plain JSON, so `sqz init` won't edit it.
     pub gemini_unparseable: bool,
 }
@@ -239,6 +242,15 @@ pub fn diagnose(tools: &[ToolStatus], activity: &Activity, managed: &Managed) ->
                 managed.missing_binaries.join(", ")
             ),
             fix: Some(format!("{FIX_CMD}   (points them at this sqz binary)")),
+        });
+    }
+    if !managed.claude_missing_matchers.is_empty() {
+        problems.push(Problem {
+            message: format!(
+                "the sqz Claude Code hook never fires for some tools, so their output ships uncompressed: {}",
+                managed.claude_missing_matchers.join(", ")
+            ),
+            fix: Some(format!("{FIX_CMD}   (widens the hook matchers)")),
         });
     }
     if managed.claude_duplicate {
@@ -719,7 +731,10 @@ fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &
     let missing = missing_hook_binaries(project_dir);
     for path in claude_settings_paths(project_dir) {
         let stale = sqz_engine::claude_settings_stale(&path);
-        if !stale && !missing.iter().any(|(p, _)| *p == path) {
+        let missing_binary = missing.iter().any(|(p, _)| *p == path);
+        let missing_matchers =
+            sqz_engine::claude_settings_missing_matchers(&path);
+        if !claude_settings_need_refresh(stale, missing_binary, &missing_matchers) {
             continue;
         }
         match sqz_engine::refresh_claude_settings(&path, &fallback) {
@@ -768,6 +783,15 @@ fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &
         }
     }
     Ok(())
+}
+
+/// Whether `sqz init` has to rewrite a Claude Code settings file.
+///
+/// A file needs a rewrite when it is stale, when its hook runs a sqz
+/// binary that no longer exists, or when its hook misses a matcher the
+/// current sqz writes.
+fn claude_settings_need_refresh(stale: bool, missing_binary: bool, missing: &[String]) -> bool {
+    stale || missing_binary || !missing.is_empty()
 }
 
 /// The hook and plugin files `sqz init` writes that run a sqz binary.
@@ -825,6 +849,15 @@ fn collect_managed(project_dir: &Path, hook: &ShellHook) -> Managed {
         legacy_hooks: sqz_engine::legacy_sqz_hook_files(project_dir)
             .iter()
             .map(|path| path.display().to_string())
+            .collect(),
+        claude_missing_matchers: claude_settings_paths(project_dir)
+            .iter()
+            .flat_map(|path| {
+                let name = path.display().to_string();
+                sqz_engine::claude_settings_missing_matchers(path)
+                    .into_iter()
+                    .map(move |gap| format!("{name} ({gap})"))
+            })
             .collect(),
         gemini_unparseable: sqz_engine::gemini_settings_needs_update(
             &project_dir.join(".gemini").join("settings.json"),
@@ -1024,6 +1057,7 @@ mod tests {
             claude_duplicate: false,
             opencode_plugin_stale: false,
             missing_binaries: Vec::new(),
+            claude_missing_matchers: Vec::new(),
             legacy_hooks: Vec::new(),
             gemini_unparseable: false,
         }
@@ -1354,5 +1388,27 @@ mod tests {
         ] {
             assert_eq!(sqz_engine::integration_tier(name), tier, "{name}");
         }
+    }
+
+    #[test]
+    fn matcher_gap_makes_settings_need_refresh() {
+        assert!(claude_settings_need_refresh(false, false, &[
+            "PostToolUse Read".to_string()
+        ]));
+        assert!(claude_settings_need_refresh(true, false, &[]));
+        assert!(claude_settings_need_refresh(false, true, &[]));
+        assert!(!claude_settings_need_refresh(false, false, &[]));
+    }
+
+    #[test]
+    fn matcher_gap_is_reported() {
+        let tools = vec![tool("Claude Code", "claude", Detection::Detected, ConfigScope::Global)];
+        let mut managed = clean();
+        managed.claude_missing_matchers = vec!["/home/.claude/settings.json (PostToolUse Read)".to_string()];
+        let problems = diagnose(&tools, &active(), &managed);
+        assert!(problems.iter().any(|p| {
+            p.message.contains("never fires for some tools") &&
+                p.message.contains("PostToolUse Read")
+        }), "{problems:?}");
     }
 }
