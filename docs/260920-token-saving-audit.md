@@ -340,27 +340,51 @@ The array never falls back: it shrinks inside the JSON branch itself to 115 byte
 in both modes, collapsing
 its 20,000 rows to a single `[×19999 rows omitted: field 1 spans ...]` fold.
 
-### 12 A `Read` result is compressed in place
+### 12 A `Read` result is answered losslessly
 
 Bash was only half the reachable traffic. The PreToolUse rewrite cannot reach a
 `Read`, but Claude Code's `PostToolUse` hook may return `updatedToolOutput`, so
-`sqz hook claude-post` compresses a read as well. The engine names the payload it
+`sqz hook claude-post` answers a read as well. The engine names the payload it
 received (`PostToolUseBody`, `c8910d5`) and the CLI writes back one field:
 `file.content`. `filePath`, `numLines`, `startLine`, `totalLines` and the outer
 `type` survive byte for byte, because that bookkeeping is what Claude Code uses
-to follow edits, and a hook that rewrote it would corrupt the session. Two tests
-in `sqz/src/post_hook.rs` pin the write-back to that one field.
+to follow edits, and a hook that rewrote it would corrupt the session. Five
+tests in `sqz/src/post_hook.rs` pin that: the write-back covers one field, every
+line survives, an escape-only line keeps its place, plain text is left alone,
+and a damaged reply is refused.
 
-A saving still has to clear 16 tokens, and the hook still never answers with a
-`§ref` (`c2a887c`): a read is content the model has to see literally, so L1 and
-L2 dedup stay off for file content exactly as they do for command output. That
-leaves the 61% of reads that repeat paying full price, and the 1.32M-token upper
-bound above untouched by this fix. What it does recover is the tail of reads big
-enough to hit the cap, plus whatever the pipeline folds in source text. Neither
-is measured on a real transcript here, because the corpus is gone. Installs that
-predate the fix also need one `sqz init` run: the PostToolUse matcher moves from
-`Bash` to `Bash|Read`, and `dbed16e` proves a stale entry is replaced rather than
-duplicated.
+The read path asks the pipeline for `lossless` with abbreviation off
+(`InterceptOptions { lossless: true, abbreviate: false, .. }`), so the reply is
+the input with only ANSI escapes stripped: no formatter, no fold, no head/tail
+cap, no `«A1»` legend. A second gate then re-checks the work line by line.
+`keeps_every_line` requires the same number of lines and, for each position,
+either the identical line or the original with its escape sequences stripped. A
+reply that fails that check is dropped rather than sent, and the read goes
+through as Claude Code produced it.
+
+Structured reads are refused outright. A path ending in `.json`, `.jsonc`,
+`.jsonl`, `.ndjson`, `.yaml`, `.yml`, `.toml`, `.ini`, `.csv`, `.tsv` or
+`.xml`, or a body `ToonEncoder::is_json` recognises, is left byte exact, because
+re-indenting or refilling a document is a change to the document rather than to
+how it is shown.
+
+Measured at `6312d8b` with a scratch `SQZ_DB_PATH`: a 200-line log whose lines
+each carry a colour prefix and reset (11,890 bytes) comes back as 10,091 bytes,
+15.1% smaller, with all 201 line slots intact and no escape byte left, while
+`filePath`, `numLines`, `startLine`, `totalLines` and `type` are unchanged.
+Reads with no escapes are not touched at all: `Cargo.toml` (27 lines),
+`sqz/src/post_hook.rs` (346) and `sqz/tests/hook_shells.rs` (325) each produce
+an empty hook reply, so the result is passed through unchanged.
+
+That is the trade this fix makes: a read is now safe to hand back, and the price
+is that source text is no longer folded. A saving still has to clear 16 tokens,
+and the hook still never answers with a `§ref` (`c2a887c`): a read is content
+the model has to see literally, so L1 and L2 dedup stay off for file content
+exactly as they do for command output. Installs that predate the fix also need
+one `sqz init` run: the PostToolUse matcher moves from `Bash` to `Bash|Read`,
+and `dbed16e` proves a stale entry is replaced rather than duplicated.
+
+
 
 ## Evidence the fixes are working
 
@@ -687,7 +711,7 @@ the host or the protocol, not another pipeline stage.
 
 | gap | why it matters | effort | risk |
 |---|---|---|---|
-| repeat reads pay full price | a `Read` result is answered literally, so the 61% of reads that repeat cannot come back as a `§ref`; 1.32M tokens in that set stay unrecovered | M | medium |
+| repeat reads pay full price | a `Read` result is now answered losslessly and line for line, so no source text is folded; the 61% of reads that repeat still cannot come back as a `§ref`, and 1.32M tokens in that set stay unrecovered | M | medium |
 | dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:120`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
 | Claude Code default mode skips piped commands | Bash is the largest traffic source | M | medium |
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
@@ -700,6 +724,7 @@ the host or the protocol, not another pipeline stage.
 - JSON projection names the fields it drops in a `_sqz_omitted` key, on by default and disabled with `SQZ_NO_JSON_HINT=1` (55bcef9, sqz_engine/src/json_projection.rs).
 - Source code is no longer head/tail capped or passed to line-dropping stages (92ea96d, 51b20af, sqz_engine/src/pipeline.rs).
 - MCP `structuredContent` is now projected in `tools/call` and `resources/read` results, dropping bookkeeping keys such as `etag` and empty arrays (33d72c9, sqz-mcp/src/proxy.rs).
+- `Read` results are answered losslessly: only `file.content` is replaced, escape bytes are the only thing removed, `keeps_every_line` refuses any reply where a line moved, and structured data (`json`/`jsonc`/`jsonl`/`ndjson`/`yaml`/`yml`/`toml`/`ini`/`csv`/`tsv`/`xml`, or JSON content) is left byte exact (b22c4db, 6312d8b).
 - `sqz doctor` reports a Claude settings file that installs the hook without a required matcher, and stays quiet when no sqz hook is present at all (1ed3238, 1000200, sqz_engine/src/tool_hooks.rs).
 
 ## Untapped opportunities (261129 survey)
