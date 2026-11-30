@@ -4970,7 +4970,7 @@ mod issue_11_tool_filter_tests {
     }
 
     #[test]
-    fn claude_settings_missing_matchers_ignores_a_file_without_sqz_hooks() {
+    fn claude_settings_missing_matchers_ignores_a_file_with_no_sqz_hook() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let settings = serde_json::json!({
@@ -4979,7 +4979,7 @@ mod issue_11_tool_filter_tests {
                     "matcher": "Bash",
                     "hooks": [{
                         "type": "command",
-                        "command": "some-other-tool cleanup"
+                        "command": "/usr/local/bin/other-tool hook"
                     }]
                 }]
             }
