@@ -238,6 +238,19 @@ pub(crate) fn apply_schema(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("ALTER TABLE compression_log ADD COLUMN cmd_full TEXT", [])?;
     }
 
+    // Additive migration: record the `§ref:…§` content hash for dedup and
+    // slice rows so an `expand` of that ref can be attributed to a command.
+    let has_content_hash: bool = conn
+        .prepare(
+            "SELECT 1 FROM pragma_table_info('compression_log') \
+             WHERE name = 'content_hash'",
+        )?
+        .query_row([], |_| Ok(()))
+        .is_ok();
+    if !has_content_hash {
+        conn.execute("ALTER TABLE compression_log ADD COLUMN content_hash TEXT", [])?;
+    }
+
     // Additive migration: add `pinned` flag to cache_entries. Pinned
     // entries bypass the TTL freshness check so stable wiki / knowledge
     // base content stays dedup-able forever.
@@ -1063,6 +1076,29 @@ impl SessionStore {
         mode: &str,
         project_dir: Option<&str>,
     ) -> Result<()> {
+        // Delegate to the new hashed version for content hash tracking
+        self.log_compression_hashed(
+            tokens_original,
+            tokens_compressed,
+            stages,
+            mode,
+            project_dir,
+            None,
+        )
+    }
+
+    /// Like [`Self::log_compression_with_project`], but also records the
+    /// content hash when the row came from a cache hit, so an `expand` of
+    /// that ref can be attributed to a command.
+    pub fn log_compression_hashed(
+        &self,
+        tokens_original: u32,
+        tokens_compressed: u32,
+        stages: &[String],
+        mode: &str,
+        project_dir: Option<&str>,
+        content_hash: Option<&str>,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let stages_str = stages.join(",");
         // Keep the full original label for debugging, but normalize the
@@ -1071,11 +1107,42 @@ impl SessionStore {
         let mode = normalize_mode_label(mode);
         let mode = cap_mode_label(mode);
         self.db.execute(
-            "INSERT INTO compression_log (tokens_original, tokens_compressed, stages_applied, mode, created_at, project_dir, cmd_full) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![tokens_original, tokens_compressed, stages_str, mode, now, project_dir, cmd_full],
+            "INSERT INTO compression_log (tokens_original, tokens_compressed, stages_applied, \
+             mode, created_at, project_dir, cmd_full, content_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                tokens_original,
+                tokens_compressed,
+                stages_str,
+                mode,
+                now,
+                project_dir,
+                cmd_full,
+                content_hash,
+            ],
         ).map_err(SqzError::SessionStore)?;
         Ok(())
     }
+
+    /// Command label of the most recent compression row that served
+    /// `hash` (full SHA-256 or a unique prefix). `None` when unknown.
+    pub fn command_for_hash(&self, hash: &str) -> Result<Option<String>> {
+        if hash.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT cmd_full FROM compression_log \
+             WHERE content_hash LIKE ?1 || '%' AND cmd_full IS NOT NULL \
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        match stmt.query_row(params![hash], |row| row.get::<_, String>(0)) {
+            Ok(cmd) => Ok(Some(cmd)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(SqzError::SessionStore(e)),
+        }
+    }
+
+    /// Log a compression-regret signal. `kind` is "rerun" (byte-identical
+    /// output re-produced within the regret window) or "expand" (a
 
     /// Log a compression-regret signal. `kind` is `"rerun"` (byte-identical
     /// output re-produced within the regret window) or `"expand"` (a

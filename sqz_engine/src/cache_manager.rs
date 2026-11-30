@@ -709,7 +709,13 @@ impl CacheManager {
         // count it so `sqz stats` can show how often refs get unwound.
         // Gap is unknown here (the prefix lookup already bumped
         // accessed_at), so record 0.0.
-        let _ = self.store.log_regret("expand", "", &hash, 0.0);
+        let cmd = self
+            .store
+            .command_for_hash(&hash)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let _ = self.store.log_regret("expand", &cmd, &hash, 0.0);
 
         // Prefer the original bytes when we have them — that's the
         // whole point of this feature.

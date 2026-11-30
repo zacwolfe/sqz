@@ -284,7 +284,7 @@ fn shell_segments(label: &str) -> Vec<&str> {
         let two = i + 1 < bytes.len() && bytes[i + 1] == b;
         let cut = match b {
             b'&' | b'|' | b';' | b'\n' => {
-                if b == b';' || b == b'\n' || two { 2 } else { 1 }
+                if b == b';' || b == b'\n' { 1 } else if two { 2 } else { 1 }
             }
             _ => 0,
         };
