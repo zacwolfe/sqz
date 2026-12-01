@@ -1,259 +1,461 @@
 #!/usr/bin/env python3
-"""
-Transcript parser for sqz audit.
-"""
-import os
-import sys
+"""Report where Claude Code transcripts spend tokens sqz could compress."""
+
+import argparse
+import hashlib
 import json
+import os
+import re
+import sys
+import tempfile
+import time
+import os
+import re
+import sys
+import tempfile
+import time
+from collections import Counter, defaultdict
 from pathlib import Path
 
-def create_test_transcripts():
-    """Create synthetic test transcripts for self-test."""
-    # Create a small synthetic transcript with tool results as string and list
-    session1 = [
-        {
-            "type": "user",
-            "sessionId": "session1",
-            "message": {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Please run cargo test"
-                    },
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": "use_123",
-                        "content": "running 10 tests\nok\nok\nok\n"
-                    }
-                ]
-            }
-        },
-        {
-            "type": "assistant",
-            "sessionId": "session1", 
-            "message": {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "tool_use",
-                        "tool_name": "cargo_test",
-                        "tool_use_id": "use_123"
-                    }
-                ]
-            }
-        },
-        {
-            "type": "user", 
-            "sessionId": "session1",
-            "message": {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Please run cargo test again"
-                    },
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": "use_456",
-                        "content": [
-                            {
-                                "type": "text", 
-                                "text": "running 10 tests\nok\nok\nok\n"
-                            }
-                        ]
-                    }
-                ]
-            }
-        },
-        {
-            "type": "assistant",
-            "sessionId": "session1",
-            "message": {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "tool_use",
-                        "tool_name": "cargo_test",
-                        "tool_use_id": "use_456"
-                    }
-                ]
-            }
-        }
-    ]
+MARKER = re.compile(
+    r'§ref:|segments omitted|rows omitted|chars omitted|sqz expand'
+    r'|\[template ×|\[→L|\[x\d+ frames\]|TOON:'
+)
+BASH_MIN_BYTES = 4000
 
-    # Create second session with a cache hit
-    session2 = [
-        {
-            "type": "user",
-            "sessionId": "session2",
-            "message": {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Check the git status"
-                    }
-                ]
-            }
-        },
-        {
-            "type": "assistant", 
-            "sessionId": "session2",
-            "message": {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "tool_use",
-                        "tool_name": "git_status",
-                        "tool_use_id": "use_789"
-                    }
-                ]
-            }
-        },
-        {
-            "type": "user",
-            "sessionId": "session2",
-            "message": {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result", 
-                        "tool_use_id": "use_789",
-                        "content": "On branch main\nnothing to commit, working tree clean"
-                    }
-                ]
-            }
-        }
-    ]
 
-    # Write the test files
-    with open("tests/fixtures/transcripts/two_sessions/session1.jsonl", "w") as f:
-        for msg in session1:
-            f.write(json.dumps(msg) + "\n")
-    
-    with open("tests/fixtures/transcripts/two_sessions/session2.jsonl", "w") as f:
-        for msg in session2:
-            f.write(json.dumps(msg) + "\n")
+def tokens(text):
+    """Token estimate: UTF-8 bytes over four."""
+    return len(text.encode()) // 4
 
-def parse_transcript_file(filepath):
-    """Parse a single transcript file."""
-    tool_results = []
-    usage_stats = []
-    read_repeats = 0
-    identical_repeats = 0
-    
-    with open(filepath, 'r') as f:
-        lines = [line.strip() for line in f if line.strip()]
-    
-    # Parse JSONL format
-    messages = []
-    for line in lines:
-        try:
-            messages.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-            
-    # Process messages to extract tool results, usage, and repeats
-    tool_use_map = {}
-    tool_results_content = {}
-    
-    for msg in messages:
-        if msg.get('type') == 'assistant':
-            if 'message' in msg:
-                content = msg['message'].get('content', [])
-                for item in content:
-                    if item.get('type') == 'tool_use':
-                        tool_use_map[item.get('tool_use_id')] = item.get('tool_name')
-        elif msg.get('type') == 'user':
-            if 'message' in msg:
-                content = msg['message'].get('content', [])
-                for item in content:
-                    if item.get('type') == 'tool_result':
-                        tool_use_id = item.get('tool_use_id')
-                        content_data = item.get('content', '')
-                        # Handle both string and list formats
-                        if isinstance(content_data, list):
-                            text_content = ''.join([chunk.get('text', '') for chunk in content_data if chunk.get('type') == 'text'])
-                        else:
-                            text_content = content_data
-                        tool_results_content[tool_use_id] = text_content
-    
-    # For this simplified version, just return counts
+
+def result_text(block):
+    content = block.get('content')
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return ''.join(
+            part.get('text', '')
+            for part in content
+            if isinstance(part, dict) and part.get('type') == 'text'
+        )
+    return ''
+
+
+def blocks(message):
+    content = message.get('content')
+    return content if isinstance(content, list) else []
+
+
+def parse_transcript(path):
+    """Collect tool calls, results, usage and events from one transcript."""
+    tool_uses = {}
+    results = []
+    usage = {}
+    events = Counter()
+    modes = Counter()
+
+    with open(path, encoding='utf-8', errors='replace') as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+
+            message = record.get('message')
+            if not isinstance(message, dict):
+                message = {}
+
+            if record.get('permissionMode'):
+                modes[record['permissionMode']] += 1
+            if message.get('permissionMode'):
+                modes[message['permissionMode']] += 1
+
+            if record.get('type') == 'system':
+                if record.get('subtype') == 'compact_boundary':
+                    events['compact_boundary'] += 1
+                else:
+                    events['system'] += 1
+
+            message_id = message.get('id')
+            if message_id and message.get('usage'):
+                usage.setdefault(message_id, message['usage'])
+
+            for block in blocks(message):
+                kind = block.get('type')
+                if kind == 'tool_use':
+                    tool_uses[block.get('id')] = {
+                        'name': block.get('name', ''),
+                        'input': block.get('input') or {},
+                    }
+                elif kind == 'tool_result':
+                    results.append({
+                        'use_id': block.get('tool_use_id'),
+                        'text': result_text(block),
+                        'is_error': bool(block.get('is_error')),
+                    })
+                if block.get('permissionMode'):
+                    modes[block['permissionMode']] += 1
+
     return {
-        "total_messages": len(messages),
-        "tool_results": len(tool_results_content),
-        "tool_uses": len(tool_use_map)
+        'tool_uses': tool_uses,
+        'results': results,
+        'usage': usage,
+        'events': events,
+        'modes': modes,
     }
 
-def parse_transcripts_dir(transcripts_dir):
-    """Parse all transcript files in a directory."""
-    results = {}
-    
-    # Check if directory exists
-    if not os.path.exists(transcripts_dir):
-        print(f"no transcripts under {transcripts_dir}")
-        return
-    
-    # Find all JSONL files
-    jsonl_files = list(Path(transcripts_dir).glob("*.jsonl"))
-    
-    if not jsonl_files:
-        print(f"no transcripts under {transcripts_dir}")
-        return
-    
-    # Parse each file
-    for file_path in jsonl_files:
-        result = parse_transcript_file(file_path)
-        results[file_path.name] = result
-    
-    return results
+
+def merge(parsed):
+    merged = {
+        'tool_uses': {},
+        'results': [],
+        'usage': {},
+        'events': Counter(),
+        'modes': Counter(),
+    }
+    for item in parsed:
+        merged['tool_uses'].update(item['tool_uses'])
+        merged['results'].extend(item['results'])
+        merged['usage'].update(item['usage'])
+        merged['events'].update(item['events'])
+        merged['modes'].update(item['modes'])
+    return merged
+
+
+def resolved(merged):
+    """Pair every result with the tool call that produced it."""
+    for result in merged['results']:
+        call = merged['tool_uses'].get(result['use_id'])
+        if call is None:
+            continue
+        yield call, result
+
+
+def tool_label(name):
+    parts = name.split('__')
+    if name.startswith('mcp__') and len(parts) >= 3:
+        return '__'.join(parts[:2])
+    return name
+
+
+def command_shape(command):
+    if '|' in command:
+        return 'pipeline'
+    if any(separator in command for separator in ('&&', ';', '\n')):
+        return 'list'
+    return 'simple'
+
+
+def read_path(call):
+    inputs = call['input']
+    return inputs.get('file_path') or inputs.get('path')
+
+
+def is_read(call):
+    name = call['name']
+    return name == 'Read' or name.endswith('__read')
+
+
+def tool_rows(merged):
+    rows = defaultdict(lambda: {'calls': 0, 'tokens': 0})
+    for call, result in resolved(merged):
+        row = rows[tool_label(call['name'])]
+        row['calls'] += 1
+        row['tokens'] += tokens(result['text'])
+    return rows
+
+
+def repeat_rows(merged):
+    seen = defaultdict(dict)
+    rows = {'calls': 0, 'tokens': 0, 'errors': 0, 'ok': 0}
+    for call, result in resolved(merged):
+        if not is_read(call):
+            continue
+        path = read_path(call)
+        if not path:
+            continue
+        digest = hashlib.sha256(result['text'].encode()).hexdigest()
+        if digest not in seen[path]:
+            seen[path][digest] = tokens(result['text'])
+            continue
+        rows['calls'] += 1
+        rows['tokens'] += tokens(result['text'])
+        rows['errors' if result['is_error'] else 'ok'] += 1
+    return rows
+
+
+def extension_rows(merged):
+    rows = defaultdict(lambda: {'calls': 0, 'tokens': 0})
+    for call, result in resolved(merged):
+        if not is_read(call):
+            continue
+        path = read_path(call)
+        if not path:
+            continue
+        extension = os.path.splitext(path)[1].lower() or '(none)'
+        rows[extension]['calls'] += 1
+        rows[extension]['tokens'] += tokens(result['text'])
+    return rows
+
+
+def bash_rows(merged):
+    rows = defaultdict(lambda: {'calls': 0, 'tokens': 0})
+    for call, result in resolved(merged):
+        if call['name'] != 'Bash':
+            continue
+        text = result['text']
+        if len(text.encode()) < BASH_MIN_BYTES:
+            continue
+        key = (
+            command_shape(str(call['input'].get('command', ''))),
+            bool(MARKER.search(text)),
+            result['is_error'],
+        )
+        rows[key]['calls'] += 1
+        rows[key]['tokens'] += tokens(text)
+    return rows
+
+
+def usage_rows(merged):
+    totals = Counter()
+    keys = (
+        'input_tokens',
+        'cache_creation_input_tokens',
+        'cache_read_input_tokens',
+        'output_tokens',
+    )
+    for usage in merged['usage'].values():
+        for key in keys:
+            totals[key] += usage.get(key, 0) or 0
+    cached = (
+        totals['cache_creation_input_tokens']
+        + totals['cache_read_input_tokens']
+    )
+    share = totals['cache_read_input_tokens'] / cached * 100 if cached else 0.0
+    return totals, share
+
+
+def share(value, total):
+    return value / total * 100 if total else 0.0
+
+
+def print_report(merged):
+    tool = tool_rows(merged)
+    if tool:
+        total = sum(row['tokens'] for row in tool.values())
+        print('Table 1: tool-result tokens per tool')
+        print(f"{'tool':24}{'calls':>7}{'tokens':>10}{'share':>8}")
+        for name, row in sorted(tool.items(), key=lambda i: -i[1]['tokens']):
+            print(f"{name:24}{row['calls']:>7d}{row['tokens']:>10d}"
+                  f"{share(row['tokens'], total):>7.1f}%")
+        print()
+
+    repeats = repeat_rows(merged)
+    if repeats['calls']:
+        print('Table 2: read repeats (same path, same text)')
+        print(f"calls {repeats['calls']}  tokens {repeats['tokens']}"
+              f"  errors {repeats['errors']}  ok {repeats['ok']}")
+        print()
+
+    extensions = extension_rows(merged)
+    if extensions:
+        total = sum(row['tokens'] for row in extensions.values())
+        print('Table 3: read-result tokens per extension')
+        print(f"{'extension':14}{'calls':>7}{'tokens':>10}{'share':>8}")
+        for extension, row in sorted(extensions.items(),
+                                     key=lambda i: -i[1]['tokens']):
+            print(f"{extension:14}{row['calls']:>7d}{row['tokens']:>10d}"
+                  f"{share(row['tokens'], total):>7.1f}%")
+        print()
+
+    bash = bash_rows(merged)
+    if bash:
+        print('Table 4: bash results of 4000 bytes or more')
+        print(f"{'shape':10}{'marker':>8}{'error':>7}{'calls':>7}{'tokens':>10}")
+        for key, row in sorted(bash.items()):
+            shape, marker, is_error = key
+            print(f"{shape:10}{str(marker):>8}{str(is_error):>7}"
+                  f"{row['calls']:>7d}{row['tokens']:>10d}")
+        print()
+
+    totals, cached = usage_rows(merged)
+    if merged['usage']:
+        print('Table 5: usage (one entry per message id)')
+        for key in (
+            'input_tokens',
+            'cache_creation_input_tokens',
+            'cache_read_input_tokens',
+            'output_tokens',
+        ):
+            print(f"{key:30}{totals[key]:>12d}")
+        print(f"{'cache_read_share':30}{cached:>11.1f}%")
+        print()
+
+    events = merged['events']
+    if events:
+        print('Table 6: events')
+        print(f"{'system':22}{events.get('system', 0):>8d}")
+        print(f"{'compact_boundary':22}"
+              f"{events.get('compact_boundary', 0):>8d}")
+        print()
+
+    if merged['modes']:
+        print('Table 7: permissionMode counts')
+        for mode, count in sorted(merged['modes'].items()):
+            print(f"{mode:22}{count:>8d}")
+        print()
+
 
 def self_test():
-    """Run the self-test for transcript parsing."""
-    print("Running self-test...")
-    
-    # Create test transcripts
-    create_test_transcripts()
-    
-    # Parse them
-    results = parse_transcripts_dir("tests/fixtures/transcripts/two_sessions")
-    
-    # Expected results for our synthetic data
-    expected_tool_results = 2  # Two tool results in our test data
-    expected_tool_uses = 2  # Two tool uses in our test data
-    
-    print("Self-test results:")
-    print(f"  Tool results: {expected_tool_results}")
-    print(f"  Tool uses: {expected_tool_uses}")
-    
-    # Verify the structure
-    if results and len(results) == 2:
-        print("✓ Successfully parsed both transcript files")
-        print("✓ Self-test passed")
-        return True
-    else:
-        print("✗ Self-test failed - unexpected results")
-        return False
+    """Build a transcript with known numbers and check every section."""
+    checks = []
+    body = 'x' * 800
+    bash_text = '§ref:abc\n' + 'y' * 5200
+    lines = [
+        {'type': 'assistant', 'permissionMode': 'read-only', 'message': {
+            'id': 'm1',
+            'usage': {
+                'input_tokens': 100,
+                'cache_creation_input_tokens': 50,
+                'cache_read_input_tokens': 25,
+                'output_tokens': 10,
+            },
+            'content': [{
+                'type': 'tool_use',
+                'id': 'u1',
+                'name': 'Read',
+                'input': {'file_path': '/tmp/one.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'u1',
+            'content': body,
+            'is_error': False,
+        }]}},
+        {'type': 'assistant', 'message': {
+            'id': 'm1',
+            'usage': {'input_tokens': 999},
+            'content': [{
+                'type': 'tool_use',
+                'id': 'u2',
+                'name': 'Read',
+                'input': {'path': '/tmp/one.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'u2',
+            'content': [{'type': 'text', 'text': body}],
+            'is_error': False,
+        }]}},
+        {'type': 'assistant', 'message': {
+            'id': 'm2',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'u3',
+                'name': 'Bash',
+                'input': {'command': 'rg foo | head'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'u3',
+            'content': bash_text,
+            'is_error': False,
+        }]}},
+        {'type': 'system', 'subtype': 'compact_boundary'},
+        {'type': 'system', 'subtype': 'turn_duration'},
+    ]
 
-def main():
-    """Main function."""
-    import argparse
-    
-    parser = argparse.ArgumentParser(description='Parse Claude Code transcripts')
-    parser.add_argument('--dir', default='~/.claude/projects', help='Directory to scan for transcripts')
-    parser.add_argument('--self-test', action='store_true', help='Run self-test with synthetic data')
-    
-    args = parser.parse_args()
-    
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'session.jsonl'
+        path.write_text(
+            '\n'.join(json.dumps(line) for line in lines) + '\n',
+            encoding='utf-8',
+        )
+        merged = merge([parse_transcript(path)])
+
+    body_tokens = tokens(body)
+    bash_tokens = tokens(bash_text)
+
+    def check(label, actual, expected):
+        assert actual == expected, f'{label}: {actual!r} != {expected!r}'
+        checks.append(label)
+
+    tool = tool_rows(merged)
+    check('read results pair with their calls', tool['Read']['calls'], 2)
+    check('read tokens', tool['Read']['tokens'], 2 * body_tokens)
+    check('bash tokens', tool['Bash']['tokens'], bash_tokens)
+
+    repeats = repeat_rows(merged)
+    check('repeat calls', repeats['calls'], 1)
+    check('repeat tokens', repeats['tokens'], body_tokens)
+
+    extensions = extension_rows(merged)
+    check('extension calls', extensions['.rs']['calls'], 2)
+    check('extension tokens', extensions['.rs']['tokens'], 2 * body_tokens)
+
+    bash = bash_rows(merged)
+    check('bash rows', list(bash), [('pipeline', True, False)])
+    check('bash calls', bash[('pipeline', True, False)]['calls'], 1)
+
+    totals, cached = usage_rows(merged)
+    check('usage deduplicated per message id', totals['input_tokens'], 100)
+    check('cache creation', totals['cache_creation_input_tokens'], 50)
+    check('cache read share', round(cached, 1), 33.3)
+
+    check('system events', merged['events']['system'], 1)
+    check('compact boundaries', merged['events']['compact_boundary'], 1)
+    check('permission modes', merged['modes']['read-only'], 1)
+
+    print(f'self-test ok: {len(checks)} checks')
+
+
+def transcript_paths(root, days):
+    cutoff = time.time() - days * 86400
+    paths = []
+    for path in sorted(root.rglob('*.jsonl')):
+        try:
+            if path.stat().st_mtime >= cutoff:
+                paths.append(path)
+        except OSError:
+            continue
+    return paths
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Report token spend in Claude Code transcripts.')
+    parser.add_argument('--dir', default='~/.claude/projects',
+                        help='directory to scan for .jsonl transcripts')
+    parser.add_argument('--days', type=int, default=30,
+                        help='only files modified in the last N days')
+    parser.add_argument('--self-test', action='store_true',
+                        help='assert against a synthetic transcript')
+    args = parser.parse_args(argv)
+
     if args.self_test:
-        success = self_test()
-        sys.exit(0 if success else 1)
-    
-    # Regular processing would go here
-    print("Transcript parsing tool (not implemented for real data in this environment)")
-    print("Note: This machine has no Claude Code transcripts to parse")
-    return True
+        self_test()
+        return 0
 
-if __name__ == "__main__":
-    main()
+    root = Path(os.path.expanduser(args.dir))
+    paths = transcript_paths(root, args.days) if root.is_dir() else []
+    if not paths:
+        print('No transcripts found.')
+        return 0
+
+    print(f'{len(paths)} transcripts under {root}')
+    print()
+    print_report(merge(parse_transcript(path) for path in paths))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
