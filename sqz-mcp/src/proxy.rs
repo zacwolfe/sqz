@@ -22,7 +22,7 @@
 //! Error results, non-text content, notifications, and every client→server
 //! message (except `sqz_expand` calls) pass through verbatim.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -69,6 +69,9 @@ struct ProxyState {
     /// Original tool descriptions captured from tools/list responses,
     /// keyed by tool name. Only populated in lazy mode.
     tool_docs: HashMap<String, String>,
+    /// Tools whose `tools/list` entry declared an `outputSchema`. Their
+    /// `structuredContent` is contractual, so projection must skip them.
+    tools_with_schema: HashSet<String>,
 }
 
 impl ProxyState {
@@ -173,6 +176,17 @@ impl ProxyState {
         else {
             return;
         };
+        // A declared outputSchema makes structuredContent contractual, so the
+        // set is rebuilt from every list instead of being merged into.
+        self.tools_with_schema.clear();
+        for tool in tools.iter() {
+            let Some(name) = tool.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            if tool.get("outputSchema").is_some() {
+                self.tools_with_schema.insert(name.to_string());
+            }
+        }
         if self.lazy_tools {
             // One sentence per tool; originals stashed for sqz_tool_help.
             // Schemas are untouched — the protocol needs them to call.
@@ -244,7 +258,11 @@ impl ProxyState {
         if is_error {
             return;
         }
-        Self::rewrite_structured_content(msg);
+        // A declared outputSchema makes structuredContent contractual, so it
+        // is never projected away.
+        if !self.tools_with_schema.contains(tool_name) {
+            Self::rewrite_structured_content(msg);
+        }
 
         let Some(content) = msg
             .pointer_mut("/result/content")
@@ -446,6 +464,7 @@ pub fn run_proxy(
         no_cache,
         lazy_tools,
         tool_docs: HashMap::new(),
+        tools_with_schema: HashSet::new(),
     }));
     let child_stdin = Arc::new(Mutex::new(child_stdin));
 
@@ -534,6 +553,7 @@ mod tests {
                 no_cache: false,
                 lazy_tools: false,
                 tool_docs: HashMap::new(),
+                tools_with_schema: HashSet::new(),
             },
             dir,
         )
@@ -1084,5 +1104,75 @@ mod tests {
         ProxyState::rewrite_structured_content(&mut msg);
         let sc = msg.pointer("/result/structuredContent").unwrap();
         assert!(sc.is_null(), "null payload should stay null: {sc}");
+    }
+
+    fn schema_tools() -> serde_json::Value {
+        serde_json::json!({
+            "result": { "tools": [
+                { "name": "get_weather", "outputSchema": { "type": "object" } },
+                { "name": "list_files" }
+            ]}
+        })
+    }
+
+    fn bookkeeping_payload() -> serde_json::Value {
+        serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123"
+            }}
+        })
+    }
+
+    #[test]
+    fn schema_flags_record_only_tools_with_output_schema() {
+        let (mut state, _dir) = test_state();
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+        assert_eq!(state.tools_with_schema.len(), 1);
+        assert!(state.tools_with_schema.contains("get_weather"));
+        assert!(!state.tools_with_schema.contains("list_files"));
+    }
+
+    #[test]
+    fn structured_content_kept_for_tools_with_output_schema() {
+        let (mut state, _dir) = test_state();
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+        let mut msg = bookkeeping_payload();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["id"], 42);
+        assert_eq!(
+            sc["etag"], "abc123",
+            "etag must survive for schema tools: {sc}"
+        );
+    }
+
+    #[test]
+    fn structured_content_projected_for_tools_without_output_schema() {
+        let (mut state, _dir) = test_state();
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+        let mut msg = bookkeeping_payload();
+        state.rewrite_tool_result(&mut msg, "list_files");
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["id"], 42);
+        assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
+    }
+
+    #[test]
+    fn schema_flags_clear_when_a_later_list_drops_the_schema() {
+        let (mut state, _dir) = test_state();
+        let mut first = schema_tools();
+        state.rewrite_tools_list(&mut first);
+        let mut second = serde_json::json!({
+            "result": { "tools": [ { "name": "get_weather" } ] }
+        });
+        state.rewrite_tools_list(&mut second);
+        assert!(state.tools_with_schema.is_empty());
+        let mut msg = bookkeeping_payload();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
     }
 }
