@@ -34,6 +34,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use sqz_engine::{CacheResult, IntegrationTier};
+use sqz_engine::shell_scan::group_key;
 
 use crate::cli_proxy::{CliProxy, InterceptOptions};
 
@@ -246,99 +247,6 @@ fn command_label(name: &str, input: &serde_json::Value) -> String {
     }
     name.to_string()
 }
-
-/// Commands that only set up the shell for the next segment. A
-/// `cd repo && cargo test` groups under `cargo`, not `cd`.
-const CONTEXT_ONLY: &[&str] = &[
-    "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "true",
-    ":", "false", "local", "declare", "readonly", "shopt", "umask", "wait",
-];
-
-/// Wrappers whose own arguments come before the command they run, so the
-/// wrapper word is dropped and the next word is the real one.
-const WRAPPERS: &[&str] = &[
-    "sudo",
-    "command",
-    "builtin",
-    "exec",
-    "time",
-    "nohup",
-    "nice"
-];
-
-/// Wrapper flags that take a separate value (`sudo -u root cargo`,
-/// `nice -n 5 make`), so the value is skipped with the flag.
-const WRAPPER_FLAGS_WITH_VALUE: &[&str] =
-    &[
-        "-u", "-g", "-p", "-U", "-C", "-D", "-n"
-    ];
-/// Split a command line into its `&&` / `||` / `;` / `|` / newline
-/// segments, dropping empty ones.
-fn shell_segments(label: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let bytes = label.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let two = i + 1 < bytes.len() && bytes[i + 1] == b;
-        let cut = match b {
-            b'&' | b'|' | b';' | b'\n' => {
-                if b == b';' || b == b'\n' { 1 } else if two { 2 } else { 1 }
-            }
-            _ => 0,
-        };
-        if cut > 0 {
-            out.push(&label[start..i]);
-            i += cut;
-            start = i;
-            continue;
-        }
-        i += 1;
-    }
-    out.push(&label[start..]);
-    out.into_iter().filter(|s| !s.trim().is_empty()).collect()
-}
-
-/// True for a leading `FOO=bar` assignment, which binds an environment
-/// variable rather than running a command.
-fn is_assignment(word: &str) -> bool {
-    match word.split_once('=') {
-        Some((name, _)) => {
-            !name.is_empty()
-                && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        }
-        None => false,
-    }
-}
-
-/// First whitespace token of a label — the report's grouping key
-/// (`git status` and `git diff` both group under `git`).
-/// Context-only segments (`cd`, `export`) and environment assignments are
-/// skipped, so a list groups under the command that produced the output.
-pub fn group_key(label: &str) -> String {
-    for segment in shell_segments(label) {
-        let mut words = segment.split_whitespace().filter(|w| !is_assignment(w));
-        // A wrapper's own options come first; skip them and look again.
-        while let Some(word) = words.next() {
-            if WRAPPER_FLAGS_WITH_VALUE.contains(&word) {
-                // `sudo -u root cargo`: the value is not the command.
-                words.next();
-                continue;
-            }
-            if WRAPPERS.contains(&word) || word.starts_with('-') {
-                continue;
-            }
-            if CONTEXT_ONLY.contains(&word) {
-                break;
-            }
-            return word.to_string();
-        }
-    }
-    "(unknown)".to_string()
-}
-
 /// Concatenate the text blocks of a Claude `tool_result` content value,
 /// which is either a plain string or an array of `{type:"text",text}`.
 fn claude_result_text(content: &serde_json::Value) -> String {
@@ -1291,13 +1199,6 @@ mod tests {
     }
 
     #[test]
-    fn group_key_takes_first_token() {
-        assert_eq!(group_key("git status --short"), "git");
-        assert_eq!(group_key("Read"), "Read");
-        assert_eq!(group_key(""), "(unknown)");
-    }
-
-    #[test]
     fn thousands_groups_digits() {
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
@@ -1457,22 +1358,5 @@ mod tests {
         // A direct file path bypasses the extension filter and mtime window.
         let single = find_transcripts(0, Some(&dir.path().join("b.json")));
         assert_eq!(single.len(), 1);
-    }
-
-    #[test]
-    fn group_key_skips_setup_segments() {
-        // `cd` / `export` / assignments produce no citable output, so the
-        // list groups under the command that did.
-        assert_eq!(group_key("cd /repo && cargo test"), "cargo");
-        assert_eq!(group_key("cd /repo"), "(unknown)");
-        assert_eq!(group_key("cd /repo;cargo test"), "cargo");
-        assert_eq!(group_key("sudo -u root cargo test"), "cargo");
-        assert_eq!(group_key("export A=1 && rg foo"), "rg");
-        assert_eq!(group_key("FOO=1 cargo test"), "cargo");
-        assert_eq!(group_key("nice -n 5 make"), "make");
-        assert_eq!(group_key("git status | head"), "git");
-        assert_eq!(group_key("a && b && c"), "a");
-        assert_eq!(group_key(""), "(unknown)");
-        assert_eq!(group_key("git status --short"), "git");
     }
 }
