@@ -2096,33 +2096,54 @@ fn hook_runs_sqz(hook: &serde_json::Value, args: &str) -> bool {
         .is_some_and(|c| sqz_command_binary(c, args).is_some())
 }
 
-/// Tool names a Claude Code hook entry's `matcher` covers, lowercased.
-///
-/// Claude Code matches `matcher` against the tool name, `|`-separated and
-/// case-insensitively, so `"Bash|Read"` covers both `bash` and `read`.
-fn matcher_names(matcher: &str) -> Vec<String> {
-    matcher
-        .split('|')
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
 /// Whether a Claude Code hook `matcher` value covers `tool`.
 ///
-/// Claude Code treats `matcher` as a case-insensitive regular expression
-/// tested against the tool name, so `.*` covers every tool and
-/// `^(Bash|Read)$` covers exactly those two. An empty matcher matches every
-/// tool. A pattern that does not compile falls back to literal comparison.
+/// Claude Code treats `matcher` as:
+/// - `*`, empty, or omitted: matches everything
+/// - Plain name characters (letters, digits, `_`, `-`, spaces, `,`, and `|` between names): exact case-sensitive match
+/// - Otherwise: unanchored regex
+///
+/// For example:
+/// - `*` matches everything
+/// - `""` matches everything
+/// - `Bash|Read` matches `Bash` and `Read`, but not `BashOutput`
+/// - `Edit` matches `Edit` only, not `NotebookEdit`
+/// - `.*` matches everything
+/// - `^(Bash|Read)$` matches exactly those two
+/// - `Notebook.*` matches `NotebookEdit`
+/// - `bash` does NOT match `Bash` (case-sensitive)
+///
+/// A pattern that does not compile falls back to literal comparison.
 pub fn matcher_names_tool(matcher: &str, tool: &str) -> bool {
     let matcher = matcher.trim();
-    if matcher.is_empty() {
+
+    // Empty matcher matches everything
+    if matcher.is_empty() || matcher == "*" {
         return true;
     }
-    let tool = tool.to_ascii_lowercase();
-    match Regex::new(&format!("(?i){matcher}")) {
-        Ok(regex) => regex.is_match(&tool),
-        Err(_) => matcher_names(matcher).iter().any(|t| *t == tool),
+
+    // Check for plain name characters only (letters, digits, underscore, dash, comma, pipe)
+    // If it's a simple list of names, do exact case-sensitive matching
+    if matcher.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ',' || c == '|' || c.is_whitespace()) {
+        // Split on both | and , separators, with optional surrounding whitespace
+        let names: Vec<&str> = matcher.split(|c| c == '|' || c == ',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        return names.contains(&tool);
+    }
+
+    // Otherwise, treat as regex (unanchored)
+    match Regex::new(matcher) {
+        Ok(regex) => regex.is_match(tool),
+        Err(_) => {
+            // Fallback to literal comparison - exact case-sensitive matching
+            let names: Vec<&str> = matcher.split(|c| c == '|' || c == ',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            names.contains(&tool)
+        }
     }
 }
 
@@ -4963,7 +4984,7 @@ mod issue_11_tool_filter_tests {
         assert!(matcher_names_tool("^(Bash|Read)$", "Bash"));
         assert!(matcher_names_tool("Read.*", "Read"));
         assert!(matcher_names_tool("Notebook.*", "NotebookEdit"));
-        assert!(matcher_names_tool("bash|READ", "read"));
+        assert!(!matcher_names_tool("bash|READ", "read"));
         assert!(matcher_names_tool("  ", "Bash"));
         assert!(!matcher_names_tool("Bash|PowerShell", "Read"));
         assert!(!matcher_names_tool("^(Bash|Read)$", "Edit"));
@@ -4974,6 +4995,51 @@ mod issue_11_tool_filter_tests {
         // A hand-edited `(` must not be read as "covers every tool".
         assert!(matcher_names_tool("Bash(", "Bash("));
         assert!(!matcher_names_tool("Bash(", "Read"));
+    }
+
+    #[test]
+    fn matcher_names_tool_comprehensive_acceptance_cases() {
+        // 1. `*` -> everything
+        assert!(matcher_names_tool("*", "Bash"));
+        assert!(matcher_names_tool("*", "Edit"));
+        // 2. `""` -> everything
+        assert!(matcher_names_tool("", "Bash"));
+        assert!(matcher_names_tool("", "Edit"));
+        // 3. `Bash|Read` -> `Bash` and `Read` but NOT `BashOutput`
+        assert!(matcher_names_tool("Bash|Read", "Bash"));
+        assert!(matcher_names_tool("Bash|Read", "Read"));
+        assert!(!matcher_names_tool("Bash|Read", "BashOutput"));
+        // 4. `Edit` -> NOT `NotebookEdit`
+        assert!(matcher_names_tool("Edit", "Edit"));
+        assert!(!matcher_names_tool("Edit", "NotebookEdit"));
+        // 5. `.*` -> everything
+        assert!(matcher_names_tool(".*", "Bash"));
+        assert!(matcher_names_tool(".*", "Edit"));
+
+        // 6. `^(Bash|Read)$` -> `Bash` and `Read` only
+        assert!(matcher_names_tool("^(Bash|Read)$", "Bash"));
+        assert!(matcher_names_tool("^(Bash|Read)$", "Read"));
+        assert!(!matcher_names_tool("^(Bash|Read)$", "Edit"));
+
+        // 7. `Notebook.*` -> `NotebookEdit`
+        assert!(matcher_names_tool("Notebook.*", "NotebookEdit"));
+        assert!(!matcher_names_tool("Notebook.*", "Edit"));
+
+        // 8. `bash` -> NOT `Bash` (case-sensitive)
+        assert!(!matcher_names_tool("bash", "Bash"));
+        assert!(matcher_names_tool("bash", "bash"));
+
+        // 9. Invalid regex -> falls back to literal comparison
+        assert!(matcher_names_tool("Bash(", "Bash("));
+        assert!(!matcher_names_tool("Bash(", "Read"));
+    }
+
+    #[test]
+    fn matcher_names_tool_handles_comma_separators() {
+        // Test comma-separated exact matches
+        assert!(matcher_names_tool("Edit, Write", "Write"));
+        assert!(matcher_names_tool("Edit,Write", "Edit"));
+        assert!(!matcher_names_tool("Edit, Write", "NotebookEdit"));
     }
 
     #[test]
