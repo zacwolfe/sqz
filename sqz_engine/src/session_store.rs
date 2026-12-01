@@ -252,6 +252,13 @@ pub(crate) fn apply_schema(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("ALTER TABLE compression_log ADD COLUMN content_hash TEXT", [])?;
     }
 
+    // Additive migration: compression_log lookups filter by content hash.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_compression_log_content_hash \
+         ON compression_log(content_hash)",
+        [],
+    )?;
+
     // Additive migration: add `pinned` flag to cache_entries. Pinned
     // entries bypass the TTL freshness check so stable wiki / knowledge
     // base content stays dedup-able forever.
@@ -2586,6 +2593,32 @@ mod tests {
         store.save_session(&session).unwrap();
         let loaded = store.load_session("s1".to_string()).unwrap();
         assert_eq!(loaded.id, "s1");
+    }
+
+    /// How many indexes named `idx_compression_log_content_hash` exist.
+    /// Used to prove the migration ran and that re-running it is safe.
+    fn content_hash_index_count(store: &SessionStore) -> i32 {
+        store
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type='index' \
+                 AND name = 'idx_compression_log_content_hash'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn compression_log_index_exists_and_is_idempotent() {
+        let store = in_memory_store();
+        assert_eq!(content_hash_index_count(&store), 1);
+
+        // Re-applying the schema must not fail or duplicate the index.
+        apply_schema(&store.db).unwrap();
+
+        assert_eq!(content_hash_index_count(&store), 1);
     }
 
     // ── Property-based tests ──────────────────────────────────────────────────
