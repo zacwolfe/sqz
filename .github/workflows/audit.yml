@@ -5,25 +5,28 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Setup Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@65d7f2d534ac1bc67fcd62888c5f4f3d2cb2b236  # v4.7.1
         with:
           python-version: '3.10'
 
       - name: Cache Cargo
-        uses: actions/cache@v3
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c  # v3.5.0
         with:
           path: ~/.cargo
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cache Target
-        uses: actions/cache@v3
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c  # v3.5.0
         with:
           path: target
           key: ${{ runner.os }}-target-${{ hashFiles('**/Cargo.lock') }}
@@ -37,8 +40,11 @@ jobs:
           python3 -I scripts/audit/gen_corpus.py
           git diff --exit-code tests/fixtures/corpus/
 
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
       - name: Build sqz
-        run: cargo build -p sqz-cli --offline
+        run: cargo build -p sqz-cli --offline --locked
 
       - name: Run database audit
         run: |
