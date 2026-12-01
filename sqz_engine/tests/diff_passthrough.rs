@@ -39,6 +39,33 @@ fn synthetic_diff() -> String {
     out
 }
 
+/// The same two-file `gh pr diff` payload the quality bench measures, so the
+/// engine test and the benchmark agree on what a real hunk looks like.
+fn pr_diff() -> String {
+    let mut out = String::new();
+    for f in ["src/billing/refund.py", "src/billing/ledger.py"] {
+        out.push_str(&format!(
+            "diff --git a/{f} b/{f}\n\
+             index 3f2a1b9..8c7d6e5 100644\n\
+             --- a/{f}\n\
+             +++ b/{f}\n\
+             @@ -10,14 +10,15 @@ class RefundService:\n"
+        ));
+        for i in 0..6 {
+            out.push_str(&format!("     context_line_{i}()\n"));
+        }
+        out.push_str(
+            "-    if amount_cents <= 0:\n\
+             +    if amount_cents <= 0 or amount_cents > charge.amount_cents:\n\
+             +        log.warning(\"refund over charge\")\n",
+        );
+        for i in 6..12 {
+            out.push_str(&format!("     context_line_{i}()\n"));
+        }
+    }
+    out
+}
+
 #[test]
 fn a_large_diff_keeps_every_hunk_header_and_change_line() {
     let (engine, _dir) = engine();
@@ -101,42 +128,36 @@ fn a_prose_payload_is_not_tagged_as_a_diff() {
         result.stages_applied
     );
 }
+
 #[test]
 fn gh_pr_diff_refund_hunk_survives() {
-
-    // The exact fixture from sqz/tests/quality_bench.rs for the gh pr diff 214 case
-    // This test ensures that the specific line added in that hunk is preserved
     let (engine, _dir) = engine();
-    let input = r###"diff --git a/src/billing/refund.py b/src/billing/refund.py
---- a/src/billing/refund.py
-+++ b/src/billing/refund.py
-@@ -1,5 +1,6 @@
- def process_refund(amount_cents):
-     if amount_cents <= 0:
-         raise ValueError("Invalid refund amount")
-    if amount_cents <= 0 or amount_cents > charge.amount_cents:
-     return True
-"###;
-
+    let input = pr_diff();
     let result = engine
         .compress_with_mode(&input, CompressionMode::Default)
         .expect("compress should succeed");
 
-    // Verify that every line of the input that starts with + or - (but not +++ or ---)
-    // appears in output
-    for line in input.lines() {
-        if line.starts_with("+") || line.starts_with("-") {
-            // Skip header lines
-            if !line.starts_with("+++ ") && !line.starts_with("--- ") {
-                assert!(result.data.contains(line), "Changed line dropped: {line:?}");
-            }
-        }
+    assert!(
+        result.stages_applied.iter().any(|s| s == "diff_payload"),
+        "the diff must be tagged: {:?}",
+        result.stages_applied
+    );
+    // Every changed line, verbatim, `+`/`-` prefix included.
+    for line in input.lines().filter(|l| {
+        (l.starts_with('+') || l.starts_with('-'))
+            && !l.starts_with("+++ ")
+            && !l.starts_with("--- ")
+    }) {
+        assert!(result.data.contains(line), "changed line dropped: {line:?}");
     }
-
-    // Verify that the output contains none of the abbreviator markers
-    assert!(!result.data.contains("«"), "Output should not contain abbreviations");
-    assert!(!result.data.contains("§ref"), "Output should not contain refs");
-    assert!(!result.data.contains("segments omitted"), "Output should not contain segment warnings");
+    assert!(
+        result.data.contains("-    if amount_cents <= 0:"),
+        "the removed line must stay: {}",
+        result.data
+    );
+    for marker in ["«", "§ref", "segments omitted"] {
+        assert!(!result.data.contains(marker), "found {marker} in output");
+    }
 }
 
 #[test]
@@ -155,4 +176,3 @@ fn prose_containing_atat_hunk_header_is_not_tagged_as_diff() {
         result.stages_applied
     );
 }
-

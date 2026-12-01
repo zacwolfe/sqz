@@ -1785,12 +1785,10 @@ mod tests {
 
     #[test]
     fn diff_payloads_are_not_abbreviated() {
-        // Test that git diff payloads are not abbreviated
         // This test pins the CLI-side n-gram abbreviator to the engine's diff-payload tag,
         // because a hunk's change lines are exactly what a reader diffs by eye.
         let (proxy, _dir) = isolated_proxy();
 
-        // Create a two-file diff fixture with a distinctive added line
         let diff_content = r###"diff --git a/src/billing/refund.py b/src/billing/refund.py
 --- a/src/billing/refund.py
 +++ b/src/billing/refund.py
@@ -1804,12 +1802,13 @@ mod tests {
 
         let result = proxy.intercept_output("gh pr diff 214", diff_content);
 
-        // The distinctive line should appear verbatim and not be abbreviated
-        assert!(result.contains("if amount_cents <= 0 or amount_cents > charge.amount_cents:"),
-              "Added line should be preserved verbatim");
-
-        // The result should not contain any abbreviations («)
-        assert!(!result.contains("«"),
-                "Diff payload should not contain abbreviations");
+        assert!(
+            result.contains("if amount_cents <= 0 or amount_cents > charge.amount_cents:"),
+            "added line should be preserved verbatim"
+        );
+        assert!(
+            !result.contains("«"),
+            "diff payload should not contain abbreviations"
+        );
     }
 }
