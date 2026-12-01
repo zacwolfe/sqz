@@ -514,16 +514,10 @@ INSERT INTO users (username, email) VALUES
     ('user_496', 'user496@example.com'),
     ('user_497', 'user497@example.com'),
     ('user_498', 'user498@example.com'),
-    ('user_499', 'user499@example.com'),
-    ('user_500', 'user500@example.com'),
-    ('user_501', 'user501@example.com'),
-    ('user_502', 'user502@example.com'),
-    ('user_503', 'user503@example.com'),
-    ('user_504', 'user504@example.com'),
-    ('user_505', 'user505@example.com'),
-    ('user_506', 'user506@example.com'),
-    ('user_507', 'user507@example.com'),
-    ('user_508', 'user508@example.com'),
-    ('user_509', 'user509@example.com'),
-    ('user_510', 'user510@example.com'),
-    
+    ('user_499', 'user499@example.com');
+
+-- Add a new column for user preferences
+ALTER TABLE users ADD COLUMN preferences TEXT;
+
+-- Update existing records with default preferences
+UPDATE users SET preferences = '{}';

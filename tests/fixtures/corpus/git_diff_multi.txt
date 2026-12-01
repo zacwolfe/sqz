@@ -1,748 +1,573 @@
-diff --git a/src/file_0.rs b/src/file_0.rs
+diff --git a/src/report.rs b/src/report.rs
 index 1a2b3c4..5d6e7f8 100644
---- a/src/file_0.rs
-+++ b/src/file_0.rs
-@@ -1,5 +1,5 @@
-     println!("Unchanged line 0");
-     println!("Unchanged line 1");
-     println!("Unchanged line 2");
-     println!("Unchanged line 3");
--    println!("Old line 4");
-+    println!("New line 4");
-     println!("Unchanged line 5");
-     println!("Unchanged line 6");
-     println!("Unchanged line 7");
--    println!("Old line 8");
-+    println!("New line 8");
-     println!("Unchanged line 9");
-     println!("Unchanged line 10");
-     println!("Unchanged line 11");
--    println!("Old line 12");
-+    println!("New line 12");
-     println!("Unchanged line 13");
--    println!("Old line 14");
-+    println!("New line 14");
--    println!("Old line 15");
-+    println!("New line 15");
--    println!("Old line 16");
-+    println!("New line 16");
-     println!("Unchanged line 17");
--    println!("Old line 18");
-+    println!("New line 18");
--    println!("Old line 19");
-+    println!("New line 19");
--    println!("Old line 20");
-+    println!("New line 20");
--    println!("Old line 21");
-+    println!("New line 21");
--    println!("Old line 22");
-+    println!("New line 22");
-     println!("Unchanged line 23");
-     println!("Unchanged line 24");
-     println!("Unchanged line 25");
--    println!("Old line 26");
-+    println!("New line 26");
-     println!("Unchanged line 27");
--    println!("Old line 28");
-+    println!("New line 28");
--    println!("Old line 29");
-+    println!("New line 29");
-     println!("Unchanged line 30");
-     println!("Unchanged line 31");
--    println!("Old line 32");
-+    println!("New line 32");
--    println!("Old line 33");
-+    println!("New line 33");
-     println!("Unchanged line 34");
-     println!("Unchanged line 35");
-     println!("Unchanged line 36");
--    println!("Old line 37");
-+    println!("New line 37");
--    println!("Old line 38");
-+    println!("New line 38");
--    println!("Old line 39");
-+    println!("New line 39");
-     println!("Unchanged line 40");
--    println!("Old line 41");
-+    println!("New line 41");
--    println!("Old line 42");
-+    println!("New line 42");
--    println!("Old line 43");
-+    println!("New line 43");
-     println!("Unchanged line 44");
-     println!("Unchanged line 45");
--    println!("Old line 46");
-+    println!("New line 46");
-     println!("Unchanged line 47");
--    println!("Old line 48");
-+    println!("New line 48");
-     println!("Unchanged line 49");
-     println!("Unchanged line 50");
-     println!("Unchanged line 51");
-     println!("Unchanged line 52");
-     println!("Unchanged line 53");
--    println!("Old line 54");
-+    println!("New line 54");
-     println!("Unchanged line 55");
-     println!("Unchanged line 56");
-     println!("Unchanged line 57");
--    println!("Old line 58");
-+    println!("New line 58");
-     println!("Unchanged line 59");
--    println!("Old line 60");
-+    println!("New line 60");
--    println!("Old line 61");
-+    println!("New line 61");
-     println!("Unchanged line 62");
--    println!("Old line 63");
-+    println!("New line 63");
--    println!("Old line 64");
-+    println!("New line 64");
-     println!("Unchanged line 65");
--    println!("Old line 66");
-+    println!("New line 66");
--    println!("Old line 67");
-+    println!("New line 67");
-     println!("Unchanged line 68");
--    println!("Old line 69");
-+    println!("New line 69");
-     println!("Unchanged line 70");
-     println!("Unchanged line 71");
--    println!("Old line 72");
-+    println!("New line 72");
-     println!("Unchanged line 73");
-     println!("Unchanged line 74");
--    println!("Old line 75");
-+    println!("New line 75");
-     println!("Unchanged line 76");
--    println!("Old line 77");
-+    println!("New line 77");
--    println!("Old line 78");
-+    println!("New line 78");
-     println!("Unchanged line 79");
-     println!("Unchanged line 80");
--    println!("Old line 81");
-+    println!("New line 81");
--    println!("Old line 82");
-+    println!("New line 82");
-     println!("Unchanged line 83");
-     println!("Unchanged line 84");
--    println!("Old line 85");
-+    println!("New line 85");
-     println!("Unchanged line 86");
--    println!("Old line 87");
-+    println!("New line 87");
-     println!("Unchanged line 88");
--    println!("Old line 89");
-+    println!("New line 89");
--    println!("Old line 90");
-+    println!("New line 90");
-     println!("Unchanged line 91");
-     println!("Unchanged line 92");
-     println!("Unchanged line 93");
-     println!("Unchanged line 94");
-     println!("Unchanged line 95");
-     println!("Unchanged line 96");
-     println!("Unchanged line 97");
--    println!("Old line 98");
-+    println!("New line 98");
--    println!("Old line 99");
-+    println!("New line 99");
+--- a/src/report.rs
++++ b/src/report.rs
+@@ -1,12 +1,12 @@
+     let total = items.len();
+     let mut sum_cents = 0;
+-    for item in items {
+-    sum_cents += item.amount_cents;
+-    }
++    for item in &items {
++    sum_cents += item.amount_cents;
++    }
+     if sum_cents <= 0 {
+         return Err(Error::Empty);
+     }
+     sum_cents
 
-diff --git a/src/file_1.rs b/src/file_1.rs
+diff --git a/src/summary.rs b/src/summary.rs
 index 1a2b3c4..5d6e7f8 100644
---- a/src/file_1.rs
-+++ b/src/file_1.rs
-@@ -1,5 +1,5 @@
--    println!("Old line 0");
-+    println!("New line 0");
--    println!("Old line 1");
-+    println!("New line 1");
-     println!("Unchanged line 2");
--    println!("Old line 3");
-+    println!("New line 3");
-     println!("Unchanged line 4");
--    println!("Old line 5");
-+    println!("New line 5");
-     println!("Unchanged line 6");
--    println!("Old line 7");
-+    println!("New line 7");
-     println!("Unchanged line 8");
-     println!("Unchanged line 9");
--    println!("Old line 10");
-+    println!("New line 10");
--    println!("Old line 11");
-+    println!("New line 11");
-     println!("Unchanged line 12");
-     println!("Unchanged line 13");
--    println!("Old line 14");
-+    println!("New line 14");
-     println!("Unchanged line 15");
--    println!("Old line 16");
-+    println!("New line 16");
-     println!("Unchanged line 17");
--    println!("Old line 18");
-+    println!("New line 18");
--    println!("Old line 19");
-+    println!("New line 19");
-     println!("Unchanged line 20");
--    println!("Old line 21");
-+    println!("New line 21");
-     println!("Unchanged line 22");
-     println!("Unchanged line 23");
-     println!("Unchanged line 24");
--    println!("Old line 25");
-+    println!("New line 25");
-     println!("Unchanged line 26");
--    println!("Old line 27");
-+    println!("New line 27");
--    println!("Old line 28");
-+    println!("New line 28");
--    println!("Old line 29");
-+    println!("New line 29");
-     println!("Unchanged line 30");
-     println!("Unchanged line 31");
--    println!("Old line 32");
-+    println!("New line 32");
--    println!("Old line 33");
-+    println!("New line 33");
--    println!("Old line 34");
-+    println!("New line 34");
--    println!("Old line 35");
-+    println!("New line 35");
--    println!("Old line 36");
-+    println!("New line 36");
-     println!("Unchanged line 37");
-     println!("Unchanged line 38");
--    println!("Old line 39");
-+    println!("New line 39");
-     println!("Unchanged line 40");
-     println!("Unchanged line 41");
-     println!("Unchanged line 42");
-     println!("Unchanged line 43");
--    println!("Old line 44");
-+    println!("New line 44");
--    println!("Old line 45");
-+    println!("New line 45");
-     println!("Unchanged line 46");
--    println!("Old line 47");
-+    println!("New line 47");
-     println!("Unchanged line 48");
--    println!("Old line 49");
-+    println!("New line 49");
--    println!("Old line 50");
-+    println!("New line 50");
--    println!("Old line 51");
-+    println!("New line 51");
--    println!("Old line 52");
-+    println!("New line 52");
-     println!("Unchanged line 53");
--    println!("Old line 54");
-+    println!("New line 54");
-     println!("Unchanged line 55");
-     println!("Unchanged line 56");
--    println!("Old line 57");
-+    println!("New line 57");
-     println!("Unchanged line 58");
-     println!("Unchanged line 59");
-     println!("Unchanged line 60");
-     println!("Unchanged line 61");
--    println!("Old line 62");
-+    println!("New line 62");
--    println!("Old line 63");
-+    println!("New line 63");
-     println!("Unchanged line 64");
-     println!("Unchanged line 65");
-     println!("Unchanged line 66");
-     println!("Unchanged line 67");
-     println!("Unchanged line 68");
-     println!("Unchanged line 69");
--    println!("Old line 70");
-+    println!("New line 70");
--    println!("Old line 71");
-+    println!("New line 71");
-     println!("Unchanged line 72");
-     println!("Unchanged line 73");
--    println!("Old line 74");
-+    println!("New line 74");
-     println!("Unchanged line 75");
--    println!("Old line 76");
-+    println!("New line 76");
-     println!("Unchanged line 77");
--    println!("Old line 78");
-+    println!("New line 78");
-     println!("Unchanged line 79");
-     println!("Unchanged line 80");
-     println!("Unchanged line 81");
-     println!("Unchanged line 82");
-     println!("Unchanged line 83");
--    println!("Old line 84");
-+    println!("New line 84");
-     println!("Unchanged line 85");
-     println!("Unchanged line 86");
--    println!("Old line 87");
-+    println!("New line 87");
--    println!("Old line 88");
-+    println!("New line 88");
--    println!("Old line 89");
-+    println!("New line 89");
-     println!("Unchanged line 90");
--    println!("Old line 91");
-+    println!("New line 91");
--    println!("Old line 92");
-+    println!("New line 92");
--    println!("Old line 93");
-+    println!("New line 93");
-     println!("Unchanged line 94");
-     println!("Unchanged line 95");
--    println!("Old line 96");
-+    println!("New line 96");
-     println!("Unchanged line 97");
--    println!("Old line 98");
-+    println!("New line 98");
--    println!("Old line 99");
-+    println!("New line 99");
+--- a/src/summary.rs
++++ b/src/summary.rs
+@@ -1,12 +1,12 @@
+     let total = items.len();
+     let mut sum_cents = 0;
+-    for item in items {
+-    sum_cents += item.amount_cents;
+-    }
++    for item in &items {
++    sum_cents += item.amount_cents;
++    }
+     if sum_cents <= 0 {
+         return Err(Error::Empty);
+     }
+     sum_cents
 
-diff --git a/src/file_2.rs b/src/file_2.rs
+diff --git a/src/totals.rs b/src/totals.rs
 index 1a2b3c4..5d6e7f8 100644
---- a/src/file_2.rs
-+++ b/src/file_2.rs
-@@ -1,5 +1,5 @@
-     println!("Unchanged line 0");
--    println!("Old line 1");
-+    println!("New line 1");
-     println!("Unchanged line 2");
--    println!("Old line 3");
-+    println!("New line 3");
-     println!("Unchanged line 4");
-     println!("Unchanged line 5");
--    println!("Old line 6");
-+    println!("New line 6");
-     println!("Unchanged line 7");
--    println!("Old line 8");
-+    println!("New line 8");
--    println!("Old line 9");
-+    println!("New line 9");
-     println!("Unchanged line 10");
-     println!("Unchanged line 11");
--    println!("Old line 12");
-+    println!("New line 12");
-     println!("Unchanged line 13");
--    println!("Old line 14");
-+    println!("New line 14");
--    println!("Old line 15");
-+    println!("New line 15");
--    println!("Old line 16");
-+    println!("New line 16");
--    println!("Old line 17");
-+    println!("New line 17");
-     println!("Unchanged line 18");
--    println!("Old line 19");
-+    println!("New line 19");
--    println!("Old line 20");
-+    println!("New line 20");
--    println!("Old line 21");
-+    println!("New line 21");
-     println!("Unchanged line 22");
--    println!("Old line 23");
-+    println!("New line 23");
--    println!("Old line 24");
-+    println!("New line 24");
-     println!("Unchanged line 25");
--    println!("Old line 26");
-+    println!("New line 26");
-     println!("Unchanged line 27");
--    println!("Old line 28");
-+    println!("New line 28");
-     println!("Unchanged line 29");
--    println!("Old line 30");
-+    println!("New line 30");
--    println!("Old line 31");
-+    println!("New line 31");
-     println!("Unchanged line 32");
--    println!("Old line 33");
-+    println!("New line 33");
--    println!("Old line 34");
-+    println!("New line 34");
--    println!("Old line 35");
-+    println!("New line 35");
-     println!("Unchanged line 36");
-     println!("Unchanged line 37");
-     println!("Unchanged line 38");
--    println!("Old line 39");
-+    println!("New line 39");
-     println!("Unchanged line 40");
--    println!("Old line 41");
-+    println!("New line 41");
--    println!("Old line 42");
-+    println!("New line 42");
--    println!("Old line 43");
-+    println!("New line 43");
--    println!("Old line 44");
-+    println!("New line 44");
--    println!("Old line 45");
-+    println!("New line 45");
-     println!("Unchanged line 46");
-     println!("Unchanged line 47");
--    println!("Old line 48");
-+    println!("New line 48");
--    println!("Old line 49");
-+    println!("New line 49");
-     println!("Unchanged line 50");
-     println!("Unchanged line 51");
--    println!("Old line 52");
-+    println!("New line 52");
--    println!("Old line 53");
-+    println!("New line 53");
--    println!("Old line 54");
-+    println!("New line 54");
--    println!("Old line 55");
-+    println!("New line 55");
--    println!("Old line 56");
-+    println!("New line 56");
-     println!("Unchanged line 57");
-     println!("Unchanged line 58");
-     println!("Unchanged line 59");
-     println!("Unchanged line 60");
--    println!("Old line 61");
-+    println!("New line 61");
--    println!("Old line 62");
-+    println!("New line 62");
-     println!("Unchanged line 63");
--    println!("Old line 64");
-+    println!("New line 64");
--    println!("Old line 65");
-+    println!("New line 65");
-     println!("Unchanged line 66");
--    println!("Old line 67");
-+    println!("New line 67");
-     println!("Unchanged line 68");
--    println!("Old line 69");
-+    println!("New line 69");
--    println!("Old line 70");
-+    println!("New line 70");
-     println!("Unchanged line 71");
-     println!("Unchanged line 72");
--    println!("Old line 73");
-+    println!("New line 73");
--    println!("Old line 74");
-+    println!("New line 74");
-     println!("Unchanged line 75");
-     println!("Unchanged line 76");
--    println!("Old line 77");
-+    println!("New line 77");
--    println!("Old line 78");
-+    println!("New line 78");
-     println!("Unchanged line 79");
--    println!("Old line 80");
-+    println!("New line 80");
--    println!("Old line 81");
-+    println!("New line 81");
-     println!("Unchanged line 82");
-     println!("Unchanged line 83");
--    println!("Old line 84");
-+    println!("New line 84");
-     println!("Unchanged line 85");
-     println!("Unchanged line 86");
-     println!("Unchanged line 87");
--    println!("Old line 88");
-+    println!("New line 88");
-     println!("Unchanged line 89");
--    println!("Old line 90");
-+    println!("New line 90");
--    println!("Old line 91");
-+    println!("New line 91");
--    println!("Old line 92");
-+    println!("New line 92");
--    println!("Old line 93");
-+    println!("New line 93");
-     println!("Unchanged line 94");
--    println!("Old line 95");
-+    println!("New line 95");
--    println!("Old line 96");
-+    println!("New line 96");
--    println!("Old line 97");
-+    println!("New line 97");
-     println!("Unchanged line 98");
-     println!("Unchanged line 99");
+--- a/src/totals.rs
++++ b/src/totals.rs
+@@ -1,12 +1,12 @@
+     let total = items.len();
+     let mut sum_cents = 0;
+-    for item in items {
+-    sum_cents += item.amount_cents;
+-    }
++    for item in &items {
++    sum_cents += item.amount_cents;
++    }
+     if sum_cents <= 0 {
+         return Err(Error::Empty);
+     }
+     sum_cents
 
-diff --git a/src/file_3.rs b/src/file_3.rs
+diff --git a/src/extra_0.rs b/src/extra_0.rs
 index 1a2b3c4..5d6e7f8 100644
---- a/src/file_3.rs
-+++ b/src/file_3.rs
-@@ -1,5 +1,5 @@
-     println!("Unchanged line 0");
-     println!("Unchanged line 1");
-     println!("Unchanged line 2");
--    println!("Old line 3");
-+    println!("New line 3");
--    println!("Old line 4");
-+    println!("New line 4");
-     println!("Unchanged line 5");
--    println!("Old line 6");
-+    println!("New line 6");
-     println!("Unchanged line 7");
--    println!("Old line 8");
-+    println!("New line 8");
--    println!("Old line 9");
-+    println!("New line 9");
--    println!("Old line 10");
-+    println!("New line 10");
-     println!("Unchanged line 11");
-     println!("Unchanged line 12");
--    println!("Old line 13");
-+    println!("New line 13");
-     println!("Unchanged line 14");
-     println!("Unchanged line 15");
--    println!("Old line 16");
-+    println!("New line 16");
--    println!("Old line 17");
-+    println!("New line 17");
--    println!("Old line 18");
-+    println!("New line 18");
--    println!("Old line 19");
-+    println!("New line 19");
-     println!("Unchanged line 20");
--    println!("Old line 21");
-+    println!("New line 21");
-     println!("Unchanged line 22");
--    println!("Old line 23");
-+    println!("New line 23");
-     println!("Unchanged line 24");
--    println!("Old line 25");
-+    println!("New line 25");
--    println!("Old line 26");
-+    println!("New line 26");
--    println!("Old line 27");
-+    println!("New line 27");
--    println!("Old line 28");
-+    println!("New line 28");
--    println!("Old line 29");
-+    println!("New line 29");
--    println!("Old line 30");
-+    println!("New line 30");
-     println!("Unchanged line 31");
-     println!("Unchanged line 32");
-     println!("Unchanged line 33");
--    println!("Old line 34");
-+    println!("New line 34");
-     println!("Unchanged line 35");
--    println!("Old line 36");
-+    println!("New line 36");
-     println!("Unchanged line 37");
--    println!("Old line 38");
-+    println!("New line 38");
--    println!("Old line 39");
-+    println!("New line 39");
-     println!("Unchanged line 40");
-     println!("Unchanged line 41");
-     println!("Unchanged line 42");
--    println!("Old line 43");
-+    println!("New line 43");
-     println!("Unchanged line 44");
--    println!("Old line 45");
-+    println!("New line 45");
-     println!("Unchanged line 46");
-     println!("Unchanged line 47");
-     println!("Unchanged line 48");
--    println!("Old line 49");
-+    println!("New line 49");
-     println!("Unchanged line 50");
--    println!("Old line 51");
-+    println!("New line 51");
-     println!("Unchanged line 52");
--    println!("Old line 53");
-+    println!("New line 53");
-     println!("Unchanged line 54");
--    println!("Old line 55");
-+    println!("New line 55");
--    println!("Old line 56");
-+    println!("New line 56");
--    println!("Old line 57");
-+    println!("New line 57");
--    println!("Old line 58");
-+    println!("New line 58");
--    println!("Old line 59");
-+    println!("New line 59");
--    println!("Old line 60");
-+    println!("New line 60");
--    println!("Old line 61");
-+    println!("New line 61");
--    println!("Old line 62");
-+    println!("New line 62");
-     println!("Unchanged line 63");
-     println!("Unchanged line 64");
-     println!("Unchanged line 65");
--    println!("Old line 66");
-+    println!("New line 66");
--    println!("Old line 67");
-+    println!("New line 67");
--    println!("Old line 68");
-+    println!("New line 68");
-     println!("Unchanged line 69");
--    println!("Old line 70");
-+    println!("New line 70");
-     println!("Unchanged line 71");
--    println!("Old line 72");
-+    println!("New line 72");
-     println!("Unchanged line 73");
-     println!("Unchanged line 74");
-     println!("Unchanged line 75");
--    println!("Old line 76");
-+    println!("New line 76");
-     println!("Unchanged line 77");
--    println!("Old line 78");
-+    println!("New line 78");
--    println!("Old line 79");
-+    println!("New line 79");
--    println!("Old line 80");
-+    println!("New line 80");
--    println!("Old line 81");
-+    println!("New line 81");
--    println!("Old line 82");
-+    println!("New line 82");
-     println!("Unchanged line 83");
--    println!("Old line 84");
-+    println!("New line 84");
-     println!("Unchanged line 85");
-     println!("Unchanged line 86");
-     println!("Unchanged line 87");
-     println!("Unchanged line 88");
--    println!("Old line 89");
-+    println!("New line 89");
-     println!("Unchanged line 90");
--    println!("Old line 91");
-+    println!("New line 91");
-     println!("Unchanged line 92");
--    println!("Old line 93");
-+    println!("New line 93");
-     println!("Unchanged line 94");
-     println!("Unchanged line 95");
--    println!("Old line 96");
-+    println!("New line 96");
-     println!("Unchanged line 97");
-     println!("Unchanged line 98");
-     println!("Unchanged line 99");
+--- a/src/extra_0.rs
++++ b/src/extra_0.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_0: usize = 10;
+-    fn handler_0(v: usize) -> usize { v + 0 }
++    fn handler_0(v: usize) -> usize { v + 1 }
+     fn other_0(v: usize) -> usize { v * 2 }
+     fn last_0(v: usize) -> usize { v - 0 }
+     fn tail_0(v: usize) -> usize { v / 1 }
 
-diff --git a/src/file_4.rs b/src/file_4.rs
+
+diff --git a/src/extra_1.rs b/src/extra_1.rs
 index 1a2b3c4..5d6e7f8 100644
---- a/src/file_4.rs
-+++ b/src/file_4.rs
-@@ -1,5 +1,5 @@
--    println!("Old line 0");
-+    println!("New line 0");
--    println!("Old line 1");
-+    println!("New line 1");
--    println!("Old line 2");
-+    println!("New line 2");
--    println!("Old line 3");
-+    println!("New line 3");
-     println!("Unchanged line 4");
--    println!("Old line 5");
-+    println!("New line 5");
--    println!("Old line 6");
-+    println!("New line 6");
-     println!("Unchanged line 7");
--    println!("Old line 8");
-+    println!("New line 8");
-     println!("Unchanged line 9");
--    println!("Old line 10");
-+    println!("New line 10");
-     println!("Unchanged line 11");
-     println!("Unchanged line 12");
--    println!("Old line 13");
-+    println!("New line 13");
--    println!("Old line 14");
-+    println!("New line 14");
--    println!("Old line 15");
-+    println!("New line 15");
-     println!("Unchanged line 16");
-     println!("Unchanged line 17");
--    println!("Old line 18");
-+    println!("New line 18");
--    println!("Old line 19");
-+    println!("New line 19");
-     println!("Unchanged line 20");
--    println!("Old line 21");
-+    println!("New line 21");
--    println!("Old line 22");
-+    println!("New line 22");
--    println!("Old line 23");
-+    println!("New line 23");
-     println!("Unchanged line 24");
-     println!("Unchanged line 25");
-     println!("Unchanged line 26");
--    println!("Old line 27");
-+    println!("New line 27");
--    println!("Old line 28");
-+    println!("New line 28");
--    println!("Old line 29");
-+    println!("New line 29");
-     println!("Unchanged line 30");
--    println!("Old line 31");
-+    println!("New line 31");
--    println!("Old line 32");
-+    println!("New line 32");
-     println!("Unchanged line 33");
--    println!("Old line 34");
-+    println!("New line 34");
--    println!("Old line 35");
-+    println!("New line 35");
-     println!("Unchanged line 36");
-     println!("Unchanged line 37");
-     println!("Unchanged line 38");
-     println!("Unchanged line 39");
-     println!("Unchanged line 40");
-     println!("Unchanged line 41");
-     println!("Unchanged line 42");
-     println!("Unchanged line 43");
--    println!("Old line 44");
-+    println!("New line 44");
--    println!("Old line 45");
-+    println!("New line 45");
--    println!("Old line 46");
-+    println!("New line 46");
--    println!("Old line 47");
-+    println!("New line 47");
--    println!("Old line 48");
-+    println!("New line 48");
--    println!("Old line 49");
-+    println!("New line 49");
--    println!("Old line 50");
-+    println!("New line 50");
--    println!("Old line 51");
-+    println!("New line 51");
-     println!("Unchanged line 52");
-     println!("Unchanged line 53");
-     println!("Unchanged line 54");
-     println!("Unchanged line 55");
--    println!("Old line 56");
-+    println!("New line 56");
-     println!("Unchanged line 57");
--    println!("Old line 58");
-+    println!("New line 58");
-     println!("Unchanged line 59");
-     println!("Unchanged line 60");
-     println!("Unchanged line 61");
-     println!("Unchanged line 62");
--    println!("Old line 63");
-+    println!("New line 63");
--    println!("Old line 64");
-+    println!("New line 64");
--    println!("Old line 65");
-+    println!("New line 65");
-     println!("Unchanged line 66");
--    println!("Old line 67");
-+    println!("New line 67");
--    println!("Old line 68");
-+    println!("New line 68");
-     println!("Unchanged line 69");
--    println!("Old line 70");
-+    println!("New line 70");
--    println!("Old line 71");
-+    println!("New line 71");
--    println!("Old line 72");
-+    println!("New line 72");
-     println!("Unchanged line 73");
-     println!("Unchanged line 74");
--    println!("Old 
+--- a/src/extra_1.rs
++++ b/src/extra_1.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_1: usize = 11;
+-    fn handler_1(v: usize) -> usize { v + 1 }
++    fn handler_1(v: usize) -> usize { v + 2 }
+     fn other_1(v: usize) -> usize { v * 3 }
+     fn last_1(v: usize) -> usize { v - 1 }
+     fn tail_1(v: usize) -> usize { v / 2 }
+
+
+diff --git a/src/extra_2.rs b/src/extra_2.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_2.rs
++++ b/src/extra_2.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_2: usize = 12;
+-    fn handler_2(v: usize) -> usize { v + 2 }
++    fn handler_2(v: usize) -> usize { v + 3 }
+     fn other_2(v: usize) -> usize { v * 4 }
+     fn last_2(v: usize) -> usize { v - 2 }
+     fn tail_2(v: usize) -> usize { v / 3 }
+
+
+diff --git a/src/extra_3.rs b/src/extra_3.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_3.rs
++++ b/src/extra_3.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_3: usize = 13;
+-    fn handler_3(v: usize) -> usize { v + 3 }
++    fn handler_3(v: usize) -> usize { v + 4 }
+     fn other_3(v: usize) -> usize { v * 5 }
+     fn last_3(v: usize) -> usize { v - 3 }
+     fn tail_3(v: usize) -> usize { v / 4 }
+
+
+diff --git a/src/extra_4.rs b/src/extra_4.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_4.rs
++++ b/src/extra_4.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_4: usize = 14;
+-    fn handler_4(v: usize) -> usize { v + 4 }
++    fn handler_4(v: usize) -> usize { v + 5 }
+     fn other_4(v: usize) -> usize { v * 6 }
+     fn last_4(v: usize) -> usize { v - 4 }
+     fn tail_4(v: usize) -> usize { v / 5 }
+
+
+diff --git a/src/extra_5.rs b/src/extra_5.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_5.rs
++++ b/src/extra_5.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_5: usize = 15;
+-    fn handler_5(v: usize) -> usize { v + 5 }
++    fn handler_5(v: usize) -> usize { v + 6 }
+     fn other_5(v: usize) -> usize { v * 7 }
+     fn last_5(v: usize) -> usize { v - 5 }
+     fn tail_5(v: usize) -> usize { v / 6 }
+
+
+diff --git a/src/extra_6.rs b/src/extra_6.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_6.rs
++++ b/src/extra_6.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_6: usize = 16;
+-    fn handler_6(v: usize) -> usize { v + 6 }
++    fn handler_6(v: usize) -> usize { v + 7 }
+     fn other_6(v: usize) -> usize { v * 8 }
+     fn last_6(v: usize) -> usize { v - 6 }
+     fn tail_6(v: usize) -> usize { v / 7 }
+
+
+diff --git a/src/extra_7.rs b/src/extra_7.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_7.rs
++++ b/src/extra_7.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_7: usize = 17;
+-    fn handler_7(v: usize) -> usize { v + 7 }
++    fn handler_7(v: usize) -> usize { v + 8 }
+     fn other_7(v: usize) -> usize { v * 9 }
+     fn last_7(v: usize) -> usize { v - 7 }
+     fn tail_7(v: usize) -> usize { v / 8 }
+
+
+diff --git a/src/extra_8.rs b/src/extra_8.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_8.rs
++++ b/src/extra_8.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_8: usize = 18;
+-    fn handler_8(v: usize) -> usize { v + 8 }
++    fn handler_8(v: usize) -> usize { v + 9 }
+     fn other_8(v: usize) -> usize { v * 10 }
+     fn last_8(v: usize) -> usize { v - 8 }
+     fn tail_8(v: usize) -> usize { v / 9 }
+
+
+diff --git a/src/extra_9.rs b/src/extra_9.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_9.rs
++++ b/src/extra_9.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_9: usize = 19;
+-    fn handler_9(v: usize) -> usize { v + 9 }
++    fn handler_9(v: usize) -> usize { v + 10 }
+     fn other_9(v: usize) -> usize { v * 11 }
+     fn last_9(v: usize) -> usize { v - 9 }
+     fn tail_9(v: usize) -> usize { v / 10 }
+
+
+diff --git a/src/extra_10.rs b/src/extra_10.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_10.rs
++++ b/src/extra_10.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_10: usize = 20;
+-    fn handler_10(v: usize) -> usize { v + 10 }
++    fn handler_10(v: usize) -> usize { v + 11 }
+     fn other_10(v: usize) -> usize { v * 12 }
+     fn last_10(v: usize) -> usize { v - 10 }
+     fn tail_10(v: usize) -> usize { v / 11 }
+
+
+diff --git a/src/extra_11.rs b/src/extra_11.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_11.rs
++++ b/src/extra_11.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_11: usize = 21;
+-    fn handler_11(v: usize) -> usize { v + 11 }
++    fn handler_11(v: usize) -> usize { v + 12 }
+     fn other_11(v: usize) -> usize { v * 13 }
+     fn last_11(v: usize) -> usize { v - 11 }
+     fn tail_11(v: usize) -> usize { v / 12 }
+
+
+diff --git a/src/extra_12.rs b/src/extra_12.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_12.rs
++++ b/src/extra_12.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_12: usize = 22;
+-    fn handler_12(v: usize) -> usize { v + 12 }
++    fn handler_12(v: usize) -> usize { v + 13 }
+     fn other_12(v: usize) -> usize { v * 14 }
+     fn last_12(v: usize) -> usize { v - 12 }
+     fn tail_12(v: usize) -> usize { v / 13 }
+
+
+diff --git a/src/extra_13.rs b/src/extra_13.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_13.rs
++++ b/src/extra_13.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_13: usize = 23;
+-    fn handler_13(v: usize) -> usize { v + 13 }
++    fn handler_13(v: usize) -> usize { v + 14 }
+     fn other_13(v: usize) -> usize { v * 15 }
+     fn last_13(v: usize) -> usize { v - 13 }
+     fn tail_13(v: usize) -> usize { v / 14 }
+
+
+diff --git a/src/extra_14.rs b/src/extra_14.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_14.rs
++++ b/src/extra_14.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_14: usize = 24;
+-    fn handler_14(v: usize) -> usize { v + 14 }
++    fn handler_14(v: usize) -> usize { v + 15 }
+     fn other_14(v: usize) -> usize { v * 16 }
+     fn last_14(v: usize) -> usize { v - 14 }
+     fn tail_14(v: usize) -> usize { v / 15 }
+
+
+diff --git a/src/extra_15.rs b/src/extra_15.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_15.rs
++++ b/src/extra_15.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_15: usize = 25;
+-    fn handler_15(v: usize) -> usize { v + 15 }
++    fn handler_15(v: usize) -> usize { v + 16 }
+     fn other_15(v: usize) -> usize { v * 17 }
+     fn last_15(v: usize) -> usize { v - 15 }
+     fn tail_15(v: usize) -> usize { v / 16 }
+
+
+diff --git a/src/extra_16.rs b/src/extra_16.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_16.rs
++++ b/src/extra_16.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_16: usize = 26;
+-    fn handler_16(v: usize) -> usize { v + 16 }
++    fn handler_16(v: usize) -> usize { v + 17 }
+     fn other_16(v: usize) -> usize { v * 18 }
+     fn last_16(v: usize) -> usize { v - 16 }
+     fn tail_16(v: usize) -> usize { v / 17 }
+
+
+diff --git a/src/extra_17.rs b/src/extra_17.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_17.rs
++++ b/src/extra_17.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_17: usize = 27;
+-    fn handler_17(v: usize) -> usize { v + 17 }
++    fn handler_17(v: usize) -> usize { v + 18 }
+     fn other_17(v: usize) -> usize { v * 19 }
+     fn last_17(v: usize) -> usize { v - 17 }
+     fn tail_17(v: usize) -> usize { v / 18 }
+
+
+diff --git a/src/extra_18.rs b/src/extra_18.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_18.rs
++++ b/src/extra_18.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_18: usize = 28;
+-    fn handler_18(v: usize) -> usize { v + 18 }
++    fn handler_18(v: usize) -> usize { v + 19 }
+     fn other_18(v: usize) -> usize { v * 20 }
+     fn last_18(v: usize) -> usize { v - 18 }
+     fn tail_18(v: usize) -> usize { v / 19 }
+
+
+diff --git a/src/extra_19.rs b/src/extra_19.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_19.rs
++++ b/src/extra_19.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_19: usize = 29;
+-    fn handler_19(v: usize) -> usize { v + 19 }
++    fn handler_19(v: usize) -> usize { v + 20 }
+     fn other_19(v: usize) -> usize { v * 21 }
+     fn last_19(v: usize) -> usize { v - 19 }
+     fn tail_19(v: usize) -> usize { v / 20 }
+
+
+diff --git a/src/extra_20.rs b/src/extra_20.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_20.rs
++++ b/src/extra_20.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_20: usize = 30;
+-    fn handler_20(v: usize) -> usize { v + 20 }
++    fn handler_20(v: usize) -> usize { v + 21 }
+     fn other_20(v: usize) -> usize { v * 22 }
+     fn last_20(v: usize) -> usize { v - 20 }
+     fn tail_20(v: usize) -> usize { v / 21 }
+
+
+diff --git a/src/extra_21.rs b/src/extra_21.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_21.rs
++++ b/src/extra_21.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_21: usize = 31;
+-    fn handler_21(v: usize) -> usize { v + 21 }
++    fn handler_21(v: usize) -> usize { v + 22 }
+     fn other_21(v: usize) -> usize { v * 23 }
+     fn last_21(v: usize) -> usize { v - 21 }
+     fn tail_21(v: usize) -> usize { v / 22 }
+
+
+diff --git a/src/extra_22.rs b/src/extra_22.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_22.rs
++++ b/src/extra_22.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_22: usize = 32;
+-    fn handler_22(v: usize) -> usize { v + 22 }
++    fn handler_22(v: usize) -> usize { v + 23 }
+     fn other_22(v: usize) -> usize { v * 24 }
+     fn last_22(v: usize) -> usize { v - 22 }
+     fn tail_22(v: usize) -> usize { v / 23 }
+
+
+diff --git a/src/extra_23.rs b/src/extra_23.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_23.rs
++++ b/src/extra_23.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_23: usize = 33;
+-    fn handler_23(v: usize) -> usize { v + 23 }
++    fn handler_23(v: usize) -> usize { v + 24 }
+     fn other_23(v: usize) -> usize { v * 25 }
+     fn last_23(v: usize) -> usize { v - 23 }
+     fn tail_23(v: usize) -> usize { v / 24 }
+
+
+diff --git a/src/extra_24.rs b/src/extra_24.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_24.rs
++++ b/src/extra_24.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_24: usize = 34;
+-    fn handler_24(v: usize) -> usize { v + 24 }
++    fn handler_24(v: usize) -> usize { v + 25 }
+     fn other_24(v: usize) -> usize { v * 26 }
+     fn last_24(v: usize) -> usize { v - 24 }
+     fn tail_24(v: usize) -> usize { v / 25 }
+
+
+diff --git a/src/extra_25.rs b/src/extra_25.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_25.rs
++++ b/src/extra_25.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_25: usize = 35;
+-    fn handler_25(v: usize) -> usize { v + 25 }
++    fn handler_25(v: usize) -> usize { v + 26 }
+     fn other_25(v: usize) -> usize { v * 27 }
+     fn last_25(v: usize) -> usize { v - 25 }
+     fn tail_25(v: usize) -> usize { v / 26 }
+
+
+diff --git a/src/extra_26.rs b/src/extra_26.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_26.rs
++++ b/src/extra_26.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_26: usize = 36;
+-    fn handler_26(v: usize) -> usize { v + 26 }
++    fn handler_26(v: usize) -> usize { v + 27 }
+     fn other_26(v: usize) -> usize { v * 28 }
+     fn last_26(v: usize) -> usize { v - 26 }
+     fn tail_26(v: usize) -> usize { v / 27 }
+
+
+diff --git a/src/extra_27.rs b/src/extra_27.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_27.rs
++++ b/src/extra_27.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_27: usize = 37;
+-    fn handler_27(v: usize) -> usize { v + 27 }
++    fn handler_27(v: usize) -> usize { v + 28 }
+     fn other_27(v: usize) -> usize { v * 29 }
+     fn last_27(v: usize) -> usize { v - 27 }
+     fn tail_27(v: usize) -> usize { v / 28 }
+
+
+diff --git a/src/extra_28.rs b/src/extra_28.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_28.rs
++++ b/src/extra_28.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_28: usize = 38;
+-    fn handler_28(v: usize) -> usize { v + 28 }
++    fn handler_28(v: usize) -> usize { v + 29 }
+     fn other_28(v: usize) -> usize { v * 30 }
+     fn last_28(v: usize) -> usize { v - 28 }
+     fn tail_28(v: usize) -> usize { v / 29 }
+
+
+diff --git a/src/extra_29.rs b/src/extra_29.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_29.rs
++++ b/src/extra_29.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_29: usize = 39;
+-    fn handler_29(v: usize) -> usize { v + 29 }
++    fn handler_29(v: usize) -> usize { v + 30 }
+     fn other_29(v: usize) -> usize { v * 31 }
+     fn last_29(v: usize) -> usize { v - 29 }
+     fn tail_29(v: usize) -> usize { v / 30 }
+
+
+diff --git a/src/extra_30.rs b/src/extra_30.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_30.rs
++++ b/src/extra_30.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_30: usize = 40;
+-    fn handler_30(v: usize) -> usize { v + 30 }
++    fn handler_30(v: usize) -> usize { v + 31 }
+     fn other_30(v: usize) -> usize { v * 32 }
+     fn last_30(v: usize) -> usize { v - 30 }
+     fn tail_30(v: usize) -> usize { v / 31 }
+
+
+diff --git a/src/extra_31.rs b/src/extra_31.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_31.rs
++++ b/src/extra_31.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_31: usize = 41;
+-    fn handler_31(v: usize) -> usize { v + 31 }
++    fn handler_31(v: usize) -> usize { v + 32 }
+     fn other_31(v: usize) -> usize { v * 33 }
+     fn last_31(v: usize) -> usize { v - 31 }
+     fn tail_31(v: usize) -> usize { v / 32 }
+
+
+diff --git a/src/extra_32.rs b/src/extra_32.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_32.rs
++++ b/src/extra_32.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_32: usize = 42;
+-    fn handler_32(v: usize) -> usize { v + 32 }
++    fn handler_32(v: usize) -> usize { v + 33 }
+     fn other_32(v: usize) -> usize { v * 34 }
+     fn last_32(v: usize) -> usize { v - 32 }
+     fn tail_32(v: usize) -> usize { v / 33 }
+
+
+diff --git a/src/extra_33.rs b/src/extra_33.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_33.rs
++++ b/src/extra_33.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_33: usize = 43;
+-    fn handler_33(v: usize) -> usize { v + 33 }
++    fn handler_33(v: usize) -> usize { v + 34 }
+     fn other_33(v: usize) -> usize { v * 35 }
+     fn last_33(v: usize) -> usize { v - 33 }
+     fn tail_33(v: usize) -> usize { v / 34 }
+
+
+diff --git a/src/extra_34.rs b/src/extra_34.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_34.rs
++++ b/src/extra_34.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_34: usize = 44;
+-    fn handler_34(v: usize) -> usize { v + 34 }
++    fn handler_34(v: usize) -> usize { v + 35 }
+     fn other_34(v: usize) -> usize { v * 36 }
+     fn last_34(v: usize) -> usize { v - 34 }
+     fn tail_34(v: usize) -> usize { v / 35 }
+
+
+diff --git a/src/extra_35.rs b/src/extra_35.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_35.rs
++++ b/src/extra_35.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_35: usize = 45;
+-    fn handler_35(v: usize) -> usize { v + 35 }
++    fn handler_35(v: usize) -> usize { v + 36 }
+     fn other_35(v: usize) -> usize { v * 37 }
+     fn last_35(v: usize) -> usize { v - 35 }
+     fn tail_35(v: usize) -> usize { v / 36 }
+
+
+diff --git a/src/extra_36.rs b/src/extra_36.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_36.rs
++++ b/src/extra_36.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_36: usize = 46;
+-    fn handler_36(v: usize) -> usize { v + 36 }
++    fn handler_36(v: usize) -> usize { v + 37 }
+     fn other_36(v: usize) -> usize { v * 38 }
+     fn last_36(v: usize) -> usize { v - 36 }
+     fn tail_36(v: usize) -> usize { v / 37 }
+
+
+diff --git a/src/extra_37.rs b/src/extra_37.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_37.rs
++++ b/src/extra_37.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_37: usize = 47;
+-    fn handler_37(v: usize) -> usize { v + 37 }
++    fn handler_37(v: usize) -> usize { v + 38 }
+     fn other_37(v: usize) -> usize { v * 39 }
+     fn last_37(v: usize) -> usize { v - 37 }
+     fn tail_37(v: usize) -> usize { v / 38 }
+
+
+diff --git a/src/extra_38.rs b/src/extra_38.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_38.rs
++++ b/src/extra_38.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_38: usize = 48;
+-    fn handler_38(v: usize) -> usize { v + 38 }
++    fn handler_38(v: usize) -> usize { v + 39 }
+     fn other_38(v: usize) -> usize { v * 40 }
+     fn last_38(v: usize) -> usize { v - 38 }
+     fn tail_38(v: usize) -> usize { v / 39 }
+
+
+diff --git a/src/extra_39.rs b/src/extra_39.rs
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/extra_39.rs
++++ b/src/extra_39.rs
+@@ -1,7 +1,7 @@
+     const LIMIT_39: usize = 49;
+-    fn handler_39(v: usize) -> usize { v + 39 }
++    fn handler_39(v: usize) -> usize { v + 40 }
+     fn other_39(v: usize) -> usize { v * 41 }
+     fn last_39(v: usize) -> usize { v - 39 }
+     fn tail_39(v: usize) -> usize { v / 40 }
+

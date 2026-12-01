@@ -512,4 +512,13 @@ Step 4/7 : RUN cargo build --release
     Finished release build
  ---> Using cache
  ---> 4d5e6f789012
-Step 5/7 : FROM
+Step 5/7 : FROM debian:bullseye-slim
+ ---> 5e6f78901234
+Step 6/7 : COPY --from=0 /app/target/release/sqz /usr/local/bin/sqz
+ ---> Using cache
+ ---> 6f7890123456
+Step 7/7 : CMD ["sqz"]
+ ---> Using cache
+ ---> 789012345678
+Successfully built abcdef123456
+Successfully tagged sqz:latest

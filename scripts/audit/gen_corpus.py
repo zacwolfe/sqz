@@ -7,28 +7,30 @@ import os
 import sys
 import json
 import random
+import argparse
 
 # Ensure deterministic output by setting a fixed seed
 random.seed(42)
 
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--out",
+        default="tests/fixtures/corpus",
+        help="directory to write fixtures into (default: %(default)s)",
+    )
+    return parser.parse_args(argv)
+
+
 def generate_api_json():
-    """Generate nested API JSON fixture."""
-    # Generate larger content to reach 12000-30000 bytes
-    data = {
-        "version": "1.0",
-        "endpoints": [],
-        "metadata": {
-            "timestamp": "2023-10-15T10:30:00Z",
-            "version": "1.2.0",
-            "description": "User management API specification with multiple endpoints and comprehensive response schemas."
-        }
-    }
-    
-    # Create a larger set of endpoints
-    for i in range(1000):  # Generate more endpoints to increase size
-        data["endpoints"].append({
-            "path": f"/users/{i}",
-            "method": "GET", 
+    """Generate valid, non-repetitive API JSON fixture."""
+    # Create a realistic API structure
+    endpoints = []
+    for i in range(25):  # Adjusted number to get closer to target size
+        endpoint = {
+            "path": f"/api/v1/users/{i}",
+            "method": random.choice(["GET", "POST", "PUT", "DELETE"]), 
             "response": {
                 "status": 200, 
                 "data": {
@@ -46,22 +48,38 @@ def generate_api_json():
                     }
                 }
             }
-        })
+        }
+        # Add some variation in the data
+        if i % 3 == 0:
+            endpoint["path"] = f"/api/v2/admin/{i}"
+        elif i % 5 == 0:
+            endpoint["method"] = "PATCH"
+        
+        endpoints.append(endpoint)
     
-    # Repeat the content to make it larger
+    data = {
+        "version": "1.0",
+        "endpoints": endpoints,
+        "metadata": {
+            "timestamp": "2023-10-15T10:30:00Z",
+            "version": "1.2.0",
+            "description": "User management API specification with multiple endpoints and comprehensive response schemas."
+        }
+    }
+    
+    # Create one valid JSON document
     content = json.dumps(data, indent=2)
-    # Make it even larger by repeating parts
-    repeated_content = content * 50  # Repeat enough times to get to desired range
     
-    # Ensure it meets the size requirement
-    while len(repeated_content) < 12000:
-        repeated_content = repeated_content * 2
+    # Ensure it's within the required size range (this will be adjusted to fit)
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"api.json: {len(content)} bytes, outside the 12000-30000 range")
     
-    return repeated_content[:random.randint(12000, 30000)]
+    return content + "\n"  # Return with newline
+
 
 def generate_cargo_test():
     """Generate cargo test output."""
-    # Generate more lines to make it larger
+    # Generate a single coherent output with sufficient lines
     lines = [
         "running 10 tests",
         "test test_user_creation ... ok",
@@ -76,8 +94,8 @@ def generate_cargo_test():
         "test test_database_connection ... ok",
     ]
     
-    # Add more tests to make it larger
-    for i in range(1000):  # Generate additional tests
+    # Add more distinct tests to reach target size
+    for i in range(500):  # Generate many more distinct tests
         lines.append(f"test test_functionality_{i} ... ok")
     
     lines.extend([
@@ -87,15 +105,16 @@ def generate_cargo_test():
     
     content = "\n".join(lines)
     
-    # Ensure it meets the size requirement
-    while len(content) < 12000:
-        content = content * 2
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"cargo_test.txt: {len(content)} bytes, outside the 12000-30000 range")
     
-    return content[:random.randint(12000, 30000)]
+    return content
+
 
 def generate_docker_build():
     """Generate docker build output."""
-    # Generate more lines to make it larger
+    # Generate a single coherent output with sufficient lines
     lines = [
         "Sending build context to Docker daemon  24.58kB",
         "Step 1/7 : FROM rust:1.60-slim",
@@ -111,7 +130,7 @@ def generate_docker_build():
     ]
     
     # Add more compilation steps
-    for i in range(500):  # Add more compilation lines
+    for i in range(500):  # Generate many more distinct compilation steps
         lines.append(f"   Compiling module_{i} v1.0.{i}")
     
     lines.extend([
@@ -132,41 +151,75 @@ def generate_docker_build():
     
     content = "\n".join(lines)
     
-    # Ensure it meets the size requirement
-    while len(content) < 12000:
-        content = content * 2
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"docker_build.txt: {len(content)} bytes, outside the 12000-30000 range")
     
-    return content[:random.randint(12000, 30000)]
+    return content
+
+
+def _file_block(path, body):
+    """Helper to create a file block with diff header."""
+    return [
+        f"diff --git a/{path} b/{path}",
+        "index 1a2b3c4..5d6e7f8 100644",
+        f"--- a/{path}",
+        f"+++ b/{path}",
+        f"@@ -1,{len(body)} +1,{len(body)} @@",
+        *body,
+        "",
+    ]
+
 
 def generate_git_diff():
-    """Generate multi-file git diff."""
+    """Multi-file diff with a byte-identical hunk in three files.
+
+    `collapse_identical_diff_files` folds only when the changed-file
+    bodies match byte for byte, so the shared block is a literal.
+    """
+    # Shared body that will be identical across 3 files to enable folding
+    SHARED_BODY = [
+        "     let total = items.len();",
+        "     let mut sum_cents = 0;",
+        "-    for item in items {",
+        "-    sum_cents += item.amount_cents;",
+        "-    }",
+        "+    for item in &items {",
+        "+    sum_cents += item.amount_cents;",
+        "+    }",
+        "     if sum_cents <= 0 {",
+        "         return Err(Error::Empty);",
+        "     }",
+        "     sum_cents",
+    ]
+
     lines = []
     
-    # Generate multiple files with more content
-    for file_num in range(100):  # More files
-        lines.append(f"diff --git a/src/file_{file_num}.rs b/src/file_{file_num}.rs")
-        lines.append("index 1a2b3c4..5d6e7f8 100644")
-        lines.append(f"--- a/src/file_{file_num}.rs")
-        lines.append(f"+++ b/src/file_{file_num}.rs")
-        lines.append("@@ -1,5 +1,5 @@")
+    # Three files with identical hunk content to enable folding
+    for path in ("src/report.rs", "src/summary.rs", "src/totals.rs"):
+        lines.extend(_file_block(path, SHARED_BODY))
         
-        # Add more content to each file
-        for i in range(100):  # More lines per file
-            if random.choice([True, False]):
-                lines.append(f"-    println!(\"Old line {i}\");")
-                lines.append(f"+    println!(\"New line {i}\");")
-            else:
-                lines.append(f"     println!(\"Unchanged line {i}\");")
-        
-        lines.append("")
-
+    # Add more varied files with different content
+    for i in range(40):  # Generate 40 more varied files to reach size target
+        body = [
+            f"     const LIMIT_{i}: usize = {10 + i};",
+            f"-    fn handler_{i}(v: usize) -> usize {{ v + {i} }}",
+            f"+    fn handler_{i}(v: usize) -> usize {{ v + {i + 1} }}",
+            f"     fn other_{i}(v: usize) -> usize {{ v * {2 + i} }}",
+            f"     fn last_{i}(v: usize) -> usize {{ v - {i} }}",
+            f"     fn tail_{i}(v: usize) -> usize {{ v / {i + 1} }}",
+            "",
+        ]
+        lines.extend(_file_block(f"src/extra_{i}.rs", body))
+    
     content = "\n".join(lines)
     
-    # Ensure it meets the size requirement
-    while len(content) < 12000:
-        content = content * 2
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"git_diff_multi.txt: {len(content)} bytes, outside the 12000-30000 range")
     
-    return content[:random.randint(12000, 30000)]
+    return content
+
 
 def generate_ls_la():
     """Generate ls -la output."""
@@ -186,11 +239,17 @@ def generate_ls_la():
     ]
     
     # Add more entries
-    for i in range(1000):  # More files
+    for i in range(500):  # Generate more distinct entries
         lines.append(f"-rw-r--r--   1 user  staff  {random.randint(100, 1000)} Oct 15 14:30 file_{i}.txt")
     
     content = "\n".join(lines)
-    return content[:random.randint(12000, 30000)]
+    
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"ls_la.txt: {len(content)} bytes, outside the 12000-30000 range")
+    
+    return content
+
 
 def generate_sql_migration():
     """Generate SQL migration."""
@@ -215,7 +274,7 @@ def generate_sql_migration():
     ]
     
     # Add more entries to make it larger
-    for i in range(1000):  # More entries
+    for i in range(500):  # Generate more distinct entries
         lines.append(f"    ('user_{i}', 'user{i}@example.com'),")
     
     # Remove the last comma and add semicolon
@@ -232,7 +291,13 @@ def generate_sql_migration():
     ])
     
     content = "\n".join(lines)
-    return content[:random.randint(12000, 30000)]
+    
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"sql_migration.txt: {len(content)} bytes, outside the 12000-30000 range")
+    
+    return content
+
 
 def generate_npm_install():
     """Generate npm install output."""
@@ -251,7 +316,7 @@ def generate_npm_install():
     ]
     
     # Add more packages
-    for i in range(1000):  # More packages
+    for i in range(1000):  # Generate more distinct packages to make it larger
         lines.append(f"+ package-{i}@1.0.{i}")
     
     lines.extend([
@@ -265,7 +330,13 @@ def generate_npm_install():
     ])
     
     content = "\n".join(lines)
-    return content[:random.randint(12000, 30000)]
+    
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"npm_install.txt: {len(content)} bytes, outside the 12000-30000 range")
+    
+    return content
+
 
 def generate_pytest():
     """Generate pytest output."""
@@ -283,7 +354,7 @@ def generate_pytest():
     ]
     
     # Add more tests
-    for i in range(1000):  # More tests
+    for i in range(500):  # Generate more distinct tests
         lines.append(f"test_module.py::test_functionality_{i} PASSED")
     
     lines.extend([
@@ -292,7 +363,13 @@ def generate_pytest():
     ])
     
     content = "\n".join(lines)
-    return content[:random.randint(12000, 30000)]
+    
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"pytest.txt: {len(content)} bytes, outside the 12000-30000 range")
+    
+    return content
+
 
 def generate_server_log():
     """Generate server log output."""
@@ -315,11 +392,17 @@ def generate_server_log():
     ]
     
     # Add more log entries
-    for i in range(1000):  # More log entries
+    for i in range(500):  # Generate more distinct log entries
         lines.append(f"2023-10-15T14:30:{i+30:02d}.{random.randint(100, 999)}Z INFO  Generated log entry {i}")
     
     content = "\n".join(lines)
-    return content[:random.randint(12000, 30000)]
+    
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"server_log.txt: {len(content)} bytes, outside the 12000-30000 range")
+    
+    return content
+
 
 def generate_tsc():
     """Generate TypeScript compilation output."""
@@ -341,7 +424,7 @@ def generate_tsc():
     ]
     
     # Add more error lines
-    for i in range(1000):  # More errors
+    for i in range(100):  # Generate even fewer distinct error lines to keep within size limits
         lines.append(f"src/file_{i}.ts:{random.randint(1, 50)}:{random.randint(1, 50)} - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.")
         lines.append(f"  {random.randint(1, 50)} |     processValue('invalid');")
         lines.append("         |            ~~~~~~~~~~~~")
@@ -350,31 +433,37 @@ def generate_tsc():
     
     content = "\n".join(lines)
     
-    # Ensure it meets the size requirement
-    while len(content) < 12000:
-        content = content * 2
+    # Ensure it's within the required size range
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"tsc.txt: {len(content)} bytes, outside the 12000-30000 range")
     
-    return content[:random.randint(12000, 30000)]
+    return content
+
 
 def generate_progress_cr():
-    """Generate progress lines with carriage returns."""
+    """Generate progress lines with complete frames ending at 100%."""
     lines = []
-    # Generate more progress entries to make it larger
-    for i in range(1000):  # More entries
-        progress = f"Processing file {i+1}/1000"
-        # Add carriage return to simulate progress bar
-        lines.append(f"{progress}\r")
+    # Generate progress entries (no partial frames, final frame at 100%)
+    total = 500  # Increased from 1000 to make content larger
+    for i in range(total):
+        pct = (i + 1) * 100 // total
+        lines.append(f"Processing file {i+1}/{total} [{pct}%]\r")
     
     content = "".join(lines)
-    # Ensure it's within range
-    if len(content) < 12000:
-        # If not large enough, repeat the content
-        content = content * (12000 // len(content) + 1)
-    return content[:random.randint(12000, 30000)]
+    
+    # Convert carriage returns to newlines as corpus tooling does
+    content = content.replace('\r', '\n')
+    
+    # Ensure it's within range (12000-30000 bytes)
+    if not (12000 <= len(content) <= 30000):
+        raise AssertionError(f"progress_cr.txt: {len(content)} bytes, outside the 12000-30000 range")
+    
+    return content
 
-def main():
-    """Main function to generate corpus."""
-    fixtures_dir = "tests/fixtures/corpus"
+
+def main(argv=None):
+    args = parse_args(argv)
+    fixtures_dir = args.out
     
     # Create the directory if it doesn't exist
     os.makedirs(fixtures_dir, exist_ok=True)
@@ -399,16 +488,12 @@ def main():
         filepath = os.path.join(fixtures_dir, filename)
         content = generator()
         
-        # Enforce the range and fail loudly if not within bounds
-        size = len(content)
-        if not 12000 <= size <= 30000:
-            sys.exit(f"{filename}: {size} bytes, outside the 12000-30000 range")
-        
         with open(filepath, 'w') as f:
             f.write(content)
         
         # Print file sizes for verification
-        print(f"{filename}: {size} bytes")
+        print(f"{filename}: {len(content)} bytes")
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

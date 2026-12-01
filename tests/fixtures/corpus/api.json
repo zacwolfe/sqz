@@ -2,7 +2,7 @@
   "version": "1.0",
   "endpoints": [
     {
-      "path": "/users/0",
+      "path": "/api/v2/admin/0",
       "method": "GET",
       "response": {
         "status": 200,
@@ -14,17 +14,17 @@
             "bio": "This is the profile description for user 0. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 0",
             "preferences": {
-              "theme": "auto",
-              "language": "en",
-              "notifications": true
+              "theme": "light",
+              "language": "zh",
+              "notifications": false
             }
           }
         }
       }
     },
     {
-      "path": "/users/1",
-      "method": "GET",
+      "path": "/api/v1/users/1",
+      "method": "POST",
       "response": {
         "status": 200,
         "data": {
@@ -35,8 +35,8 @@
             "bio": "This is the profile description for user 1. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 1",
             "preferences": {
-              "theme": "auto",
-              "language": "fr",
+              "theme": "light",
+              "language": "es",
               "notifications": true
             }
           }
@@ -44,7 +44,7 @@
       }
     },
     {
-      "path": "/users/2",
+      "path": "/api/v1/users/2",
       "method": "GET",
       "response": {
         "status": 200,
@@ -56,8 +56,8 @@
             "bio": "This is the profile description for user 2. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 2",
             "preferences": {
-              "theme": "light",
-              "language": "es",
+              "theme": "auto",
+              "language": "de",
               "notifications": true
             }
           }
@@ -65,7 +65,7 @@
       }
     },
     {
-      "path": "/users/3",
+      "path": "/api/v2/admin/3",
       "method": "GET",
       "response": {
         "status": 200,
@@ -77,8 +77,8 @@
             "bio": "This is the profile description for user 3. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 3",
             "preferences": {
-              "theme": "auto",
-              "language": "zh",
+              "theme": "light",
+              "language": "es",
               "notifications": true
             }
           }
@@ -86,7 +86,7 @@
       }
     },
     {
-      "path": "/users/4",
+      "path": "/api/v1/users/4",
       "method": "GET",
       "response": {
         "status": 200,
@@ -99,16 +99,16 @@
             "location": "Location 4",
             "preferences": {
               "theme": "auto",
-              "language": "de",
-              "notifications": true
+              "language": "es",
+              "notifications": false
             }
           }
         }
       }
     },
     {
-      "path": "/users/5",
-      "method": "GET",
+      "path": "/api/v1/users/5",
+      "method": "PATCH",
       "response": {
         "status": 200,
         "data": {
@@ -119,16 +119,16 @@
             "bio": "This is the profile description for user 5. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 5",
             "preferences": {
-              "theme": "light",
-              "language": "en",
-              "notifications": true
+              "theme": "dark",
+              "language": "ja",
+              "notifications": false
             }
           }
         }
       }
     },
     {
-      "path": "/users/6",
+      "path": "/api/v2/admin/6",
       "method": "GET",
       "response": {
         "status": 200,
@@ -141,16 +141,16 @@
             "location": "Location 6",
             "preferences": {
               "theme": "light",
-              "language": "ja",
-              "notifications": true
+              "language": "zh",
+              "notifications": false
             }
           }
         }
       }
     },
     {
-      "path": "/users/7",
-      "method": "GET",
+      "path": "/api/v1/users/7",
+      "method": "PUT",
       "response": {
         "status": 200,
         "data": {
@@ -161,17 +161,17 @@
             "bio": "This is the profile description for user 7. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 7",
             "preferences": {
-              "theme": "auto",
+              "theme": "dark",
               "language": "es",
-              "notifications": false
+              "notifications": true
             }
           }
         }
       }
     },
     {
-      "path": "/users/8",
-      "method": "GET",
+      "path": "/api/v1/users/8",
+      "method": "PUT",
       "response": {
         "status": 200,
         "data": {
@@ -183,7 +183,7 @@
             "location": "Location 8",
             "preferences": {
               "theme": "light",
-              "language": "de",
+              "language": "en",
               "notifications": false
             }
           }
@@ -191,7 +191,7 @@
       }
     },
     {
-      "path": "/users/9",
+      "path": "/api/v2/admin/9",
       "method": "GET",
       "response": {
         "status": 200,
@@ -203,8 +203,8 @@
             "bio": "This is the profile description for user 9. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 9",
             "preferences": {
-              "theme": "light",
-              "language": "es",
+              "theme": "dark",
+              "language": "fr",
               "notifications": false
             }
           }
@@ -212,8 +212,8 @@
       }
     },
     {
-      "path": "/users/10",
-      "method": "GET",
+      "path": "/api/v1/users/10",
+      "method": "PATCH",
       "response": {
         "status": 200,
         "data": {
@@ -224,8 +224,8 @@
             "bio": "This is the profile description for user 10. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 0",
             "preferences": {
-              "theme": "dark",
-              "language": "fr",
+              "theme": "auto",
+              "language": "de",
               "notifications": true
             }
           }
@@ -233,8 +233,8 @@
       }
     },
     {
-      "path": "/users/11",
-      "method": "GET",
+      "path": "/api/v1/users/11",
+      "method": "DELETE",
       "response": {
         "status": 200,
         "data": {
@@ -246,16 +246,16 @@
             "location": "Location 1",
             "preferences": {
               "theme": "light",
-              "language": "fr",
-              "notifications": true
+              "language": "ja",
+              "notifications": false
             }
           }
         }
       }
     },
     {
-      "path": "/users/12",
-      "method": "GET",
+      "path": "/api/v2/admin/12",
+      "method": "PUT",
       "response": {
         "status": 200,
         "data": {
@@ -266,8 +266,8 @@
             "bio": "This is the profile description for user 12. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 2",
             "preferences": {
-              "theme": "light",
-              "language": "de",
+              "theme": "auto",
+              "language": "es",
               "notifications": true
             }
           }
@@ -275,7 +275,7 @@
       }
     },
     {
-      "path": "/users/13",
+      "path": "/api/v1/users/13",
       "method": "GET",
       "response": {
         "status": 200,
@@ -287,8 +287,8 @@
             "bio": "This is the profile description for user 13. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 3",
             "preferences": {
-              "theme": "dark",
-              "language": "fr",
+              "theme": "auto",
+              "language": "es",
               "notifications": false
             }
           }
@@ -296,7 +296,7 @@
       }
     },
     {
-      "path": "/users/14",
+      "path": "/api/v1/users/14",
       "method": "GET",
       "response": {
         "status": 200,
@@ -309,7 +309,7 @@
             "location": "Location 4",
             "preferences": {
               "theme": "light",
-              "language": "zh",
+              "language": "en",
               "notifications": false
             }
           }
@@ -317,8 +317,8 @@
       }
     },
     {
-      "path": "/users/15",
-      "method": "GET",
+      "path": "/api/v2/admin/15",
+      "method": "PUT",
       "response": {
         "status": 200,
         "data": {
@@ -329,8 +329,8 @@
             "bio": "This is the profile description for user 15. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 5",
             "preferences": {
-              "theme": "auto",
-              "language": "en",
+              "theme": "dark",
+              "language": "zh",
               "notifications": false
             }
           }
@@ -338,8 +338,8 @@
       }
     },
     {
-      "path": "/users/16",
-      "method": "GET",
+      "path": "/api/v1/users/16",
+      "method": "POST",
       "response": {
         "status": 200,
         "data": {
@@ -350,17 +350,17 @@
             "bio": "This is the profile description for user 16. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 6",
             "preferences": {
-              "theme": "light",
-              "language": "ja",
-              "notifications": false
+              "theme": "dark",
+              "language": "fr",
+              "notifications": true
             }
           }
         }
       }
     },
     {
-      "path": "/users/17",
-      "method": "GET",
+      "path": "/api/v1/users/17",
+      "method": "PUT",
       "response": {
         "status": 200,
         "data": {
@@ -372,16 +372,16 @@
             "location": "Location 7",
             "preferences": {
               "theme": "auto",
-              "language": "ja",
-              "notifications": false
+              "language": "zh",
+              "notifications": true
             }
           }
         }
       }
     },
     {
-      "path": "/users/18",
-      "method": "GET",
+      "path": "/api/v2/admin/18",
+      "method": "POST",
       "response": {
         "status": 200,
         "data": {
@@ -393,7 +393,7 @@
             "location": "Location 8",
             "preferences": {
               "theme": "auto",
-              "language": "es",
+              "language": "zh",
               "notifications": true
             }
           }
@@ -401,8 +401,8 @@
       }
     },
     {
-      "path": "/users/19",
-      "method": "GET",
+      "path": "/api/v1/users/19",
+      "method": "POST",
       "response": {
         "status": 200,
         "data": {
@@ -413,17 +413,17 @@
             "bio": "This is the profile description for user 19. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 9",
             "preferences": {
-              "theme": "light",
-              "language": "zh",
-              "notifications": true
+              "theme": "dark",
+              "language": "de",
+              "notifications": false
             }
           }
         }
       }
     },
     {
-      "path": "/users/20",
-      "method": "GET",
+      "path": "/api/v1/users/20",
+      "method": "PATCH",
       "response": {
         "status": 200,
         "data": {
@@ -434,8 +434,8 @@
             "bio": "This is the profile description for user 20. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 0",
             "preferences": {
-              "theme": "dark",
-              "language": "en",
+              "theme": "auto",
+              "language": "fr",
               "notifications": true
             }
           }
@@ -443,8 +443,8 @@
       }
     },
     {
-      "path": "/users/21",
-      "method": "GET",
+      "path": "/api/v2/admin/21",
+      "method": "POST",
       "response": {
         "status": 200,
         "data": {
@@ -456,7 +456,7 @@
             "location": "Location 1",
             "preferences": {
               "theme": "light",
-              "language": "de",
+              "language": "fr",
               "notifications": false
             }
           }
@@ -464,8 +464,8 @@
       }
     },
     {
-      "path": "/users/22",
-      "method": "GET",
+      "path": "/api/v1/users/22",
+      "method": "PUT",
       "response": {
         "status": 200,
         "data": {
@@ -476,4 +476,60 @@
             "bio": "This is the profile description for user 22. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
             "location": "Location 2",
             "preferences": {
-              "theme": "dar
+              "theme": "light",
+              "language": "es",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/23",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 23,
+          "name": "User23",
+          "email": "user23@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 23. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 3",
+            "preferences": {
+              "theme": "auto",
+              "language": "de",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/24",
+      "method": "DELETE",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 24,
+          "name": "User24",
+          "email": "user24@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 24. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 4",
+            "preferences": {
+              "theme": "light",
+              "language": "fr",
+              "notifications": true
+            }
+          }
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "timestamp": "2023-10-15T10:30:00Z",
+    "version": "1.2.0",
+    "description": "User management API specification with multiple endpoints and comprehensive response schemas."
+  }
+}
