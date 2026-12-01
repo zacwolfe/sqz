@@ -572,13 +572,42 @@ fn guidance_block_copies(path: &Path, label: &str) -> Vec<(String, usize)> {
 }
 
 /// The sqz `CLAUDE.md` block across the projects sqz has seen: how many
-/// carry it and how many bytes it totals, markers included.
+/// carry it and the size of the largest block (not the sum), because the
+/// doctor line reports a per-session figure, so summing across projects
+/// would overstate it.
 fn claude_md_block_usage(projects: &[PathBuf]) -> (usize, usize) {
     let blocks: Vec<usize> = projects
         .iter()
         .filter_map(|dir| sqz_engine::claude_md_block_bytes(dir))
         .collect();
-    (blocks.len(), blocks.iter().sum())
+    (blocks.len(), blocks.iter().max().copied().unwrap_or(0))
+}
+
+/// Format the CLAUDE.md block line from the project listing. Split out so the
+/// store-failure arm is testable without a corrupt database.
+fn claude_md_block_line(rows: sqz_engine::Result<Vec<(String, u32, u64)>>) -> String {
+    let projects = match rows {
+        Ok(rows) => rows,
+        Err(e) => return format!("  CLAUDE.md block  cannot check ({e})"),
+    };
+
+    if projects.is_empty() {
+        return "  CLAUDE.md block  in no known project".to_string();
+    }
+
+    let dirs: Vec<PathBuf> = projects
+        .into_iter()
+        .map(|(dir, _, _)| PathBuf::from(dir))
+        .collect();
+    let (count, bytes) = claude_md_block_usage(&dirs);
+    if count == 0 {
+        return "  CLAUDE.md block  in no known project".to_string();
+    }
+    format!(
+        "  CLAUDE.md block  {bytes} bytes in the largest of {count} project{}, ~{} tokens",
+        if count == 1 { "" } else { "s" },
+        approx_tokens(bytes),
+    )
 }
 
 fn print_guidance(label: &str, copies: &[(String, usize)]) {
@@ -992,22 +1021,7 @@ pub fn run(fix: bool) -> i32 {
         print_guidance(&clients.join(", "), &guidance_block_copies(&path, &file));
     }
 
-    let project_dirs: Vec<PathBuf> = store
-        .list_projects()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(dir, _, _)| PathBuf::from(dir))
-        .collect();
-    let (claude_projects, claude_bytes) = claude_md_block_usage(&project_dirs);
-    if claude_projects == 0 {
-        println!("  CLAUDE.md block  in no known project");
-    } else {
-        println!(
-            "  CLAUDE.md block  {claude_bytes} bytes in {claude_projects} project{}, ~{} tokens",
-            if claude_projects == 1 { "" } else { "s" },
-            approx_tokens(claude_bytes)
-        );
-    }
+    println!("{}", claude_md_block_line(store.list_projects()));
 
     // ── Activity ────────────────────────────────────────────────────
     let activity = {
@@ -1455,5 +1469,41 @@ mod tests {
         ];
         assert_eq!(claude_md_block_usage(&projects), (1, expected));
         assert_eq!(claude_md_block_usage(&[]), (0, 0));
+    }
+
+    #[test]
+    fn claude_md_block_is_per_project_not_summed() {
+        const BEGIN: &str = "<!-- BEGIN sqz-claude-guidance \
+             (auto-installed by sqz init; remove this block to disable) -->";
+        const END: &str = "<!-- END sqz-claude-guidance -->";
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let small = format!("intro\n{BEGIN}\n\nshort body\n\n{END}\noutro\n");
+        let large = format!(
+            "intro\n{BEGIN}\n\n{}\n\n{END}\noutro\n",
+            "a long body line\n".repeat(6)
+        );
+        std::fs::write(one.path().join("CLAUDE.md"), &small).unwrap();
+        std::fs::write(two.path().join("CLAUDE.md"), &large).unwrap();
+
+        let one_bytes = sqz_engine::claude_md_block_bytes(one.path()).unwrap();
+        let two_bytes = sqz_engine::claude_md_block_bytes(two.path()).unwrap();
+        assert!(one_bytes > 0 && two_bytes > 0);
+        assert_ne!(one_bytes, two_bytes);
+
+        let projects = vec![one.path().to_path_buf(), two.path().to_path_buf()];
+        let (count, reported) = claude_md_block_usage(&projects);
+        assert_eq!(count, 2);
+        assert_eq!(reported, one_bytes.max(two_bytes));
+        assert_ne!(reported, one_bytes + two_bytes);
+    }
+
+    #[test]
+    fn claude_md_block_line_reports_store_errors() {
+        let result = Err(sqz_engine::SqzError::SessionStore(
+            rusqlite::Error::QueryReturnedNoRows));
+        let formatted = claude_md_block_line(result);
+        assert!(formatted.contains("cannot check"));
+        assert!(!formatted.contains("tokens"));
     }
 }
