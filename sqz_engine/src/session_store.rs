@@ -1866,6 +1866,18 @@ impl SessionStore {
             let (label, tin, tout, cnt) =
                 row.map_err(SqzError::SessionStore)?;
             let key = crate::shell_scan::group_key(&label);
+            // A no-op label (`true`, `false`, `:`, or an empty string) has no
+            // command to group under, so `group_key` folds it into `(unknown)`.
+            // Keep it under its own key: the row is real, it just has no
+            // command identity, and `(unknown)` is reserved for unparseable
+            // labels.
+            let key = if key == "(unknown)"
+                && crate::session_store::normalize_mode_label(&label) == NOOP_LABEL
+            {
+                NOOP_LABEL.to_string()
+            } else {
+                key
+            };
             let entry = aggregated.entry(key).or_default();
             entry.0 += tin;
             entry.1 += tout;
@@ -2074,6 +2086,26 @@ mod tests {
         let breakdown = store.per_command_breakdown().unwrap();
         assert_eq!(breakdown.len(), 1);
         assert_eq!(breakdown[0], ("cargo".to_string(), 300, 150, 2));
+    }
+
+    #[test]
+    fn per_command_breakdown_keeps_noop_rows() {
+        let store = in_memory_store();
+        // A bare `true` label carries no command, so `group_key` maps it to
+        // "(unknown)"; the breakdown must still show the noop row, because
+        // the row records real traffic.
+        store.log_compression(100, 50, &[], "true").unwrap();
+        store.log_compression(200, 100, &[], "cargo build").unwrap();
+
+        let breakdown = store.per_command_breakdown().unwrap();
+        assert!(
+            breakdown.iter().any(|(label, ..)| label == NOOP_LABEL),
+            "expected a noop row, got {breakdown:?}"
+        );
+        assert!(
+            !breakdown.iter().any(|(label, ..)| label == "true"),
+            "`true` must never be a grouping key"
+        );
     }
 
     #[test]
