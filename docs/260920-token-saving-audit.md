@@ -51,7 +51,7 @@ from `sed` and `grep` over a 1.3 MB HTML mockup. That output was effectively a
 verbatim copy. The immediate cause was segment granularity.
 The 1,324,215-byte cached original behind the 2026-05-19 07:49 call that logged
 947,983 tokens is 23 newline-terminated lines with no blank line, so
-`split_segments` (`sqz_engine/src/entropy_truncator.rs:454`) skips the `\n\n`
+`split_segments` (`sqz_engine/src/entropy_truncator.rs:475`) skips the `\n\n`
 path and falls back to 10-line groups, producing three segments of 10, 10, and
 3 lines and 1,075,195, 248,877, and 140 bytes (1,324,212 in total, three bytes
 short of the original because `chunk.join` drops the trailing `\n` of each
@@ -636,7 +636,7 @@ elements and leaves the loop when no array is large enough, and string fields ar
 untouched. That gap is latent rather than live because every entry point verifies
 before shipping; `compress_with_mode` and `compress` each verify and re-run safe
 mode on rejection
-(`sqz_engine/src/engine.rs:272` and `:476`), and safe mode caps its own output at
+(`sqz_engine/src/engine.rs:431` and `:224`), and safe mode caps its own output at
 8000 tokens. A caller that skips the verifier would return the
 object uncapped.
 
@@ -681,9 +681,9 @@ Only `--mode safe` says why: it prints `[sqz] mode: safe (preserving all
 content)` because `route_compression_mode` (`sqz_engine/src/engine.rs:728`)
 returned `CompressionMode::Safe` for DDL content. That suffix tracks the router,
 not the flag: the same `--mode safe` on the random-bytes fixture prints the bare
-`[sqz] mode: safe` (`sqz/src/main.rs:1356`).
+`[sqz] mode: safe` (`sqz/src/main.rs:1364`).
 
-`--mode auto` is not a mode name. The dispatch at `sqz/src/main.rs:1350` matches
+`--mode auto` is not a mode name. The dispatch at `sqz/src/main.rs:1358` matches
 `safe`, `aggressive`, and `default`; every other value falls through to
 `engine.compress(&input)`, which prints no banner at all. The silence under
 `auto` is that fallthrough, not tty gating, and an unknown `--mode` value is
@@ -710,7 +710,7 @@ the host or the protocol, not another pipeline stage.
 | gap | why it matters | effort | risk |
 |---|---|---|---|
 | repeat reads pay full price | a `Read` result is now answered losslessly and line for line, so no source text is folded; the 61% of reads that repeat still cannot come back as a `§ref`, and 1.32M tokens in that set stay unrecovered | M | medium |
-| dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:120`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
+| dedup refs are not scoped | `cache_entries` holds `(hash, data, accessed_at, original, pinned)` and has no project, session, or directory column (`sqz_engine/src/session_store.rs:121`); lookups match `hash` alone, so any session on the same DB file can resolve another session's `§ref:HASH§` | M | medium |
 | Claude Code default mode skips piped commands | Bash is the largest traffic source | M | medium |
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
@@ -741,13 +741,13 @@ restate it.
 ### Gaps the measurements already bound
 
 **Repeat reads.** The 1.32M tokens in the still-open table stay unrecoverable
-because `read_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2588`) has no
+because `read_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2689`) has no
 dedup branch, and the hook path opts out of the cache outright:
 `InterceptOptions { no_cache: true, .. }` at `sqz/src/post_hook.rs:75` applies to
 every hooked command, Shell and `Read` alike. That decision also idles the delta
 and near-duplicate machinery already built into the cache manager: `DeltaEncoder`
 at `sqz_engine/src/cache_manager.rs:143`, the `MinHashLsh` index at `:163`, and
-the near-duplicate lookup at `:484`. The refusal is right on its own terms, since
+the near-duplicate lookup at `:480`. The refusal is right on its own terms, since
 a `Read` result must be literally faithful. The unexplored design is elision
 with an escape: an identical re-read returns a short notice plus an expand token,
 and is answered literally when the caller asks for it or when the file's hash has
@@ -760,10 +760,10 @@ symbol anywhere in the tree. A function of that name existed only between
 past the truncation limit` deleted it, on the argument that a result the host
 has already cut is still worth compressing. Both commits are ancestors of
 `HEAD`. At `HEAD` the two hooks decline for other reasons only:
-`bash_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2599`) skips an
+`bash_post_tool_use_target` (`sqz_engine/src/tool_hooks.rs:2650`) skips an
 already-`sqz` command, an image, an interruption, or a response with no
-`stdout`, and `read_post_tool_use_target` (`:2638`) skips a `Read` shorter
-than `READ_HOOK_MIN_CHARS = 2_000` (`:2627`), the shortest result worth
+`stdout`, and `read_post_tool_use_target` (`:2689`) skips a `Read` shorter
+than `READ_HOOK_MIN_CHARS = 2_000` (`:2676`), the shortest result worth
 replacing. Neither is a ceiling, so the largest results are exactly what both
 hooks take. What survives from the earlier reading is the bound on the win: a
 100 KB dump still costs the model whatever truncated form the host shows it,
@@ -782,7 +782,7 @@ path already honors.
 
 | surface | state on `f70d5de` | why |
 | --- | --- | --- |
-| `Grep` and `Glob` results | never compressed | PostToolUse matches `Bash` and `Read` only (`tool_hooks.rs:1627`) |
+| `Grep` and `Glob` results | never compressed | PostToolUse matches `Bash` and `Read` only (`tool_hooks.rs:1629`) |
 | agent and subagent transcripts | never compressed | the same matcher |
 | provider prompt caches | unmodelled in both directions | `PromptCacheDetector` is built at `sqz_engine/src/pipeline.rs:51` and `:81` and never read |
 | `cache_control` on Anthropic bodies | never emitted | no occurrence in `sqz_engine/src/api_proxy.rs` |
@@ -823,7 +823,7 @@ here.
 
 ### The instrumentation gap
 
-`sqz gain` (`sqz/src/main.rs:3153`) records `tokens_saved` per day and per
+`sqz gain` (`sqz/src/main.rs:3161`) records `tokens_saved` per day and per
 project. It has no per-stage attribution and no per-tool-class breakdown, so the
 pipeline cannot report which stage paid on a given run, the twenty-three dormant
 modules above cannot be measured at all, and the ordering in this section is
@@ -885,11 +885,11 @@ Three changes close the gap for future rows.
 Three limits remain. `sqz compress` will keep recording `stdin`, which is
 correct there, and the fix does not relabel the 1,501 rows above. `sqz-mcp`
 keeps a writer of its own: `log_compression` at `sqz-mcp/src/lib.rs:290`
-calls `log_compression_with_project` (`sqz_engine/src/session_store.rs:1071`)
+calls `log_compression_with_project` (`sqz_engine/src/session_store.rs:1079`)
 with the tool id as the label, so MCP rows stay attributable but record no
 `content_hash`, and an `expand` of one cannot be resolved back to the output
 it reopened. Routing that wrapper through `log_compression_hashed`
-(`:1093`) is a separate change. And the attribution fix cannot be measured
+(`:1101`) is a separate change. And the attribution fix cannot be measured
 on this machine: the table holds pre-fix traffic only, and its schema
 predates the `content_hash` column, so the evidence is the unit tests plus a
 fresh session, not a recount of the table.
