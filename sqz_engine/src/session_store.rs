@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -1832,13 +1833,15 @@ impl SessionStore {
     }
 
     /// Per-command breakdown, grouped by the recorded command label
-    /// (`cmd_full`); rows written before the label change fall back to mode.
+    /// (via `COALESCE(cmd_full, mode, 'auto')`) and then folded through
+    /// `group_key` to aggregate similar commands.
     pub fn per_command_breakdown(&self) -> Result<Vec<(String, u64, u64, u32)>> {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT COALESCE(mode, 'auto'), SUM(tokens_original), SUM(tokens_compressed), COUNT(*) \
-             FROM compression_log GROUP BY mode ORDER BY COUNT(*) DESC LIMIT 20",
+                "SELECT COALESCE(cmd_full, mode, 'auto') AS label, SUM(tokens_original), \
+                 SUM(tokens_compressed), COUNT(*) \
+                 FROM compression_log GROUP BY label",
             )
             .map_err(SqzError::SessionStore)?;
 
@@ -1853,10 +1856,25 @@ impl SessionStore {
             })
             .map_err(SqzError::SessionStore)?;
 
-        let mut result = Vec::new();
+        let mut aggregated: BTreeMap<String, (u64, u64, u32)> =
+            BTreeMap::new();
         for row in rows {
-            result.push(row?);
+            let (label, tin, tout, cnt) =
+                row.map_err(SqzError::SessionStore)?;
+            let key = crate::shell_scan::group_key(&label);
+            let entry = aggregated.entry(key).or_default();
+            entry.0 += tin;
+            entry.1 += tout;
+            entry.2 += cnt;
         }
+
+        let mut result: Vec<_> = aggregated
+            .into_iter()
+            .map(|(name, (tin, tout, cnt))| (name, tin, tout, cnt))
+            .collect();
+
+        result.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+        result.truncate(20);
         Ok(result)
     }
 }
@@ -2041,6 +2059,42 @@ mod tests {
     }
 
     #[test]
+    fn per_command_breakdown_groups_by_key() {
+        let store = in_memory_store();
+        // "cd repo && cargo test" and "cargo build" both map to "cargo"
+        store
+            .log_compression(100, 50, &[], "cd repo && cargo test")
+            .unwrap();
+        store.log_compression(200, 100, &[], "cargo build").unwrap();
+
+        let breakdown = store.per_command_breakdown().unwrap();
+        assert_eq!(breakdown.len(), 1);
+        assert_eq!(breakdown[0], ("cargo".to_string(), 300, 150, 2));
+    }
+
+    #[test]
+    fn per_command_breakdown_falls_back_to_mode() {
+        let store = in_memory_store();
+        // cmd_full is NULL, mode is "safe"
+        store.db
+            .execute(
+                "INSERT INTO compression_log \
+                 (tokens_original, tokens_compressed, stages_applied, \
+                  mode, created_at) \
+                 VALUES (
+                    100, 50, '', 'safe',
+                    strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+                )",
+                [],
+            )
+            .unwrap();
+
+        let breakdown = store.per_command_breakdown().unwrap();
+        assert_eq!(breakdown.len(), 1);
+        assert_eq!(breakdown[0], ("safe".to_string(), 100, 50, 1));
+    }
+
+    #[test]
     fn long_labels_are_capped_but_cmd_full_is_retained() {
         let store = in_memory_store();
         let long = format!("git log --oneline {}", "x".repeat(300));
@@ -2096,7 +2150,8 @@ mod tests {
             .db
             .execute(
                 "INSERT INTO compression_log \
-                 (tokens_original, tokens_compressed, stages_applied, mode, created_at) \
+                 (tokens_original, tokens_compressed, stages_applied, \
+                  mode, created_at) \
                  VALUES (1000, 600, '', 'auto', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-40 minutes'))",
                 [],
             )
@@ -2534,6 +2589,7 @@ mod tests {
     }
 
     // ── Property-based tests ──────────────────────────────────────────────────
+
 
     /// Build a `SessionState` with a specific `updated_at` timestamp.
     fn make_session_at(id: &str, summary: &str, updated_at: DateTime<Utc>) -> SessionState {

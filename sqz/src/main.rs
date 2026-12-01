@@ -1791,7 +1791,7 @@ fn cmd_dashboard(port: u16) {
                             .collect();
                     }
                 }
-                // Per-command breakdown (from mode column).
+                // Per-command breakdown, grouped by command label.
                 if let Ok(commands) = store.per_command_breakdown() {
                     if let Ok(mut m) = metrics_handle.lock() {
                         m.per_command = commands
