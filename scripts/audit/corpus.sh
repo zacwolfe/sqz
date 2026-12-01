@@ -2,16 +2,19 @@
 # POSIX sh audit: compress every corpus fixture and report bytes in, bytes out,
 # percent saved, and whether sqz fell back to passthrough. Every fixture gets
 # its own database so a dedupe hit from an earlier fixture cannot flatter the
-# numbers. Against expected.tsv the gate fails on five things: a fixture
-# saving more than two points less than recorded, a fixture that is not
-# recorded, a recorded fixture that was not measured, a fixture that fell back
-# to passthrough where expected.tsv records none, and an aggregate percent
-# saved more than two points below the expected aggregate.
+# numbers. Against expected.tsv the gate fails on seven things: a fixture
+# saving more than two points less than recorded, one that is not recorded,
+# a recorded fixture that was not measured, one that fell back to passthrough
+# where expected.tsv records none, one that no longer falls back where
+# expected.tsv records passthrough, one that saves more than two points more
+# than recorded unless listed in MAY_IMPROVE, and an aggregate percent saved
+# more than two points below the expected aggregate.
 set -eu
 
 : "${SQZ_BIN:=sqz}"
 EXPECTED="tests/fixtures/corpus/expected.tsv"
 WRITE_EXPECTED=0
+: "${MAY_IMPROVE:=}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -45,6 +48,10 @@ for fixture in tests/fixtures/corpus/*; do
     fi
 
     bytes_in=$(wc -c < "$fixture" | tr -d ' ')
+    if [ "$bytes_in" -eq 0 ]; then
+        echo "corpus: $filename is empty" >&2
+        exit 1
+    fi
     db=$(mktemp -d)
     stdout_file=$(mktemp)
     stderr_file=$(mktemp)
@@ -52,6 +59,21 @@ for fixture in tests/fixtures/corpus/*; do
     if SQZ_DB_PATH="$db/sessions.db" SQZ_NO_DEDUP=1 "$SQZ_BIN" compress --no-cache \
         < "$fixture" > "$stdout_file" 2> "$stderr_file"; then
         bytes_out=$(wc -c < "$stdout_file" | tr -d ' ')
+        # Reject a compression that produced nothing or a single bare pointer.
+        stdout_content=$(cat "$stdout_file")
+        bad_out=""
+        if [ "$bytes_out" -eq 0 ]; then
+            bad_out="compressed to nothing"
+        else
+            case "$stdout_content" in
+                '§ref:'*'§') bad_out="compressed to a bare §ref" ;;
+            esac
+        fi
+        if [ -n "$bad_out" ]; then
+            echo "corpus: $filename $bad_out" >&2
+            rm -rf "$db" "$stdout_file" "$stderr_file"
+            exit 1
+        fi
         pct_saved=$(( (bytes_in - bytes_out) * 100 / bytes_in ))
         # A passthrough announcement is a line starting with the [sqz] tag.
         # It goes to stderr only, so counting it here cannot inflate
@@ -91,7 +113,7 @@ fi
 
 bad=0
 
-awk -F '\t' '
+awk -F '\t' -v may_improve="$MAY_IMPROVE" '
     /^#/ || FNR == 1 { next }
     FNR == NR { want[$1] = $4; wantfb[$1] = $5; next }
     {
@@ -106,15 +128,28 @@ awk -F '\t' '
                 $1, $4, want[$1], drop
             bad = 1
         }
+        # Two-sided savings comparison
+        gain = $4 - want[$1]
+        allowed = index(" " may_improve " ", " " $1 " ")
+        if (gain > 2 && allowed == 0) {
+            printf "corpus: %s saves %s%%, expected %s%% %s\n", \
+                $1, $4, want[$1], "(gained " gain " points)"
+            bad = 1
+        }
         if ($5 != 0 && wantfb[$1] == 0) {
             printf "corpus: %s fell back to passthrough\n", $1
+            bad = 1
+        }
+        # Two-sided fallback comparison
+        if ($5 == 0 && wantfb[$1] != 0) {
+            printf "corpus: %s no longer falls back to passthrough\n", $1
             bad = 1
         }
     }
     END { exit bad }
 ' "$EXPECTED" "$results" || bad=1
 
-awk -F '\t' '
+awk -F '\t' -v may_improve="$MAY_IMPROVE" '
     FNR == 1 { next }
     FNR == NR { want[$1] = 1; next }
     { seen[$1] = 1 }
@@ -129,7 +164,7 @@ awk -F '\t' '
     }
 ' "$EXPECTED" "$results" || bad=1
 
-set -- $(awk -F '\t' '
+set -- $(awk -F '\t' -v may_improve="$MAY_IMPROVE" '
     $1 == "fixture" { next }
     { total_in += $2; total_out += $3 }
     END { printf "%d %d\n", total_in + 0, total_out + 0 }
