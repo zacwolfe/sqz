@@ -124,6 +124,9 @@ pub struct Managed {
     /// Claude Code settings files whose sqz hook misses a required
     /// matcher, as `file (Event Tool)`.
     pub claude_missing_matchers: Vec<String>,
+    /// Claude Code settings files with a sqz hook under an event sqz does
+    /// not install, as `file (Event)`.
+    pub claude_misplaced_hooks: Vec<String>,
     /// The project's `.gemini/settings.json` is not plain JSON, so `sqz init` won't edit it.
     pub gemini_unparseable: bool,
 }
@@ -251,6 +254,17 @@ pub fn diagnose(tools: &[ToolStatus], activity: &Activity, managed: &Managed) ->
                 managed.claude_missing_matchers.join(", ")
             ),
             fix: Some(format!("{FIX_CMD}   (widens the hook matchers)")),
+        });
+    }
+
+    if !managed.claude_misplaced_hooks.is_empty() {
+        problems.push(Problem {
+            message: format!(
+                "an sqz Claude Code hook sits under an event sqz does not install, so it never fires: {}",
+                managed.claude_misplaced_hooks.join(", ")
+            ),
+            // Moving or deleting a hand-edited entry is the user's call.
+            fix: None,
         });
     }
     if managed.claude_duplicate {
@@ -898,6 +912,15 @@ fn collect_managed(project_dir: &Path, hook: &ShellHook) -> Managed {
                     .map(move |gap| format!("{name} ({gap})"))
             })
             .collect(),
+        claude_misplaced_hooks: claude_settings_paths(project_dir)
+            .iter()
+            .flat_map(|path| {
+                let name = path.display().to_string();
+                sqz_engine::claude_settings_misplaced_hooks(path)
+                    .into_iter()
+                    .map(move |event| format!("{name} ({event})"))
+            })
+            .collect(),
         gemini_unparseable: sqz_engine::gemini_settings_needs_update(
             &project_dir.join(".gemini").join("settings.json"),
             "sqz",
@@ -1099,6 +1122,7 @@ mod tests {
             opencode_plugin_stale: false,
             missing_binaries: Vec::new(),
             claude_missing_matchers: Vec::new(),
+            claude_misplaced_hooks: Vec::new(),
             legacy_hooks: Vec::new(),
             gemini_unparseable: false,
         }
@@ -1429,6 +1453,21 @@ mod tests {
         ] {
             assert_eq!(sqz_engine::integration_tier(name), tier, "{name}");
         }
+    }
+
+    #[test]
+    fn misplaced_claude_hook_is_reported_without_a_fix() {
+        let tools = vec![tool("Claude Code", "claude", Detection::Detected, ConfigScope::Global)];
+        let mut managed = clean();
+        managed.claude_misplaced_hooks =
+            vec!["/home/.claude/settings.json (Notification)".to_string()];
+        let problems = diagnose(&tools, &active(), &managed);
+        let problem = problems
+            .iter()
+            .find(|p| p.message.contains("Notification"))
+            .unwrap_or_else(|| panic!("{problems:?}"));
+        assert!(problem.message.contains("does not install"));
+        assert!(problem.fix.is_none(), "{problems:?}");
     }
 
     #[test]

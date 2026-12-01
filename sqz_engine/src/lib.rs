@@ -162,6 +162,7 @@ pub use tool_hooks::{
     claude_user_hooks_installed, remove_claude_project_hooks_only, sqz_hook_binaries,
     legacy_sqz_hook_files, remove_legacy_sqz_hooks, claude_settings_have_sqz,
     claude_settings_missing_matchers,
+    claude_settings_misplaced_hooks,
 };
 pub use opencode_plugin::{
     generate_opencode_plugin, install_opencode_plugin, update_opencode_config,

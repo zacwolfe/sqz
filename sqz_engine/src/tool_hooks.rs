@@ -2179,6 +2179,43 @@ pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
     }
     missing
 }
+
+/// Claude Code events sqz's own hook entries may live under.
+const SQZ_HOOK_EVENTS: [&str; 4] =
+    ["PreToolUse", "PostToolUse", "PreCompact", "SessionStart"];
+
+/// Events in a Claude Code settings file that carry a sqz hook command but
+/// that sqz never installs a hook under, sorted.
+///
+/// `d79fc05` narrowed the "file has a sqz hook" guard in
+/// [`claude_settings_missing_matchers`] to `PreToolUse`/`PostToolUse`, so a
+/// hook that ended up under another event sits there unfired. Doctor
+/// reports it rather than ignoring it.
+pub fn claude_settings_misplaced_hooks(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(hooks) = root.pointer("/hooks").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut events: Vec<String> = hooks
+        .iter()
+        .filter(|(event, _)| !SQZ_HOOK_EVENTS.contains(&event.as_str()))
+        .filter(|(_, entries)| {
+            entries.as_array().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| SQZ_HOOK_ARGS.iter().any(|args| hook_entry_runs_sqz(e, args)))
+            })
+        })
+        .map(|(event, _)| event.clone())
+        .collect();
+    events.sort();
+    events
+}
 /// Drop sqz's `args` commands and the entries left without one; true when any went.
 fn remove_sqz_hook_commands(arr: &mut Vec<serde_json::Value>, args: &str) -> bool {
     let mut removed = false;
@@ -5335,5 +5372,33 @@ mod ci_hook_tests {
         assert_eq!(post[0]["matcher"].as_str().unwrap(), "Bash|Read");
         let command = post[0]["hooks"][0]["command"].as_str().unwrap();
         assert!(command.contains("hook claude-post"), "got: {command}");
+    }
+
+    #[test]
+    fn claude_settings_misplaced_hooks_reports_sqz_under_another_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": "/usr/local/bin/sqz hook claude"}]
+                }],
+                "SessionStart": [{
+                    "hooks": [{"type": "command", "command": "/usr/local/bin/sqz resume"}]
+                }],
+                "Notification": [{
+                    "hooks": [{"type": "command", "command": "/usr/local/bin/sqz hook claude"}]
+                }],
+                "Stop": [{
+                    "hooks": [{"type": "command", "command": "notify-send done"}]
+                }]
+            }
+        });
+        std::fs::write(&path, settings.to_string()).unwrap();
+        assert_eq!(
+            claude_settings_misplaced_hooks(&path),
+            vec!["Notification".to_string()]
+        );
     }
 }
