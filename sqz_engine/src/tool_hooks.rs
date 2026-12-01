@@ -25,6 +25,8 @@
 
 use std::path::{Path, PathBuf};
 
+use regex::Regex;
+
 use crate::error::Result;
 
 /// A tool hook configuration for a specific AI coding tool.
@@ -2107,9 +2109,21 @@ fn matcher_names(matcher: &str) -> Vec<String> {
 }
 
 /// Whether a Claude Code hook `matcher` value covers `tool`.
+///
+/// Claude Code treats `matcher` as a case-insensitive regular expression
+/// tested against the tool name, so `.*` covers every tool and
+/// `^(Bash|Read)$` covers exactly those two. An empty matcher matches every
+/// tool. A pattern that does not compile falls back to literal comparison.
 pub fn matcher_names_tool(matcher: &str, tool: &str) -> bool {
+    let matcher = matcher.trim();
+    if matcher.is_empty() {
+        return true;
+    }
     let tool = tool.to_ascii_lowercase();
-    matcher_names(matcher).iter().any(|t| *t == tool)
+    match Regex::new(&format!("(?i){matcher}")) {
+        Ok(regex) => regex.is_match(&tool),
+        Err(_) => matcher_names(matcher).iter().any(|t| *t == tool),
+    }
 }
 
 /// The `(event, tool)` pairs sqz's hook entries must name but the file's
@@ -4906,12 +4920,23 @@ mod issue_11_tool_filter_tests {
         );
     }
     #[test]
-    fn matcher_names_tool_splits_on_pipe_and_ignores_case() {
+    fn matcher_names_tool_treats_the_matcher_as_a_regex() {
         assert!(matcher_names_tool("Bash|Read", "Read"));
-        assert!(matcher_names_tool("bash|powershell", "PowerShell"));
-        assert!(matcher_names_tool(" Bash | Read ", "read"));
+        assert!(matcher_names_tool(".*", "Read"));
+        assert!(matcher_names_tool("^(Bash|Read)$", "Bash"));
+        assert!(matcher_names_tool("Read.*", "Read"));
+        assert!(matcher_names_tool("Notebook.*", "NotebookEdit"));
+        assert!(matcher_names_tool("bash|READ", "read"));
+        assert!(matcher_names_tool("  ", "Bash"));
         assert!(!matcher_names_tool("Bash|PowerShell", "Read"));
-        assert!(!matcher_names_tool("", "Bash"));
+        assert!(!matcher_names_tool("^(Bash|Read)$", "Edit"));
+    }
+
+    #[test]
+    fn matcher_names_tool_falls_back_to_literal_names_when_the_regex_is_invalid() {
+        // A hand-edited `(` must not be read as "covers every tool".
+        assert!(matcher_names_tool("Bash(", "Bash("));
+        assert!(!matcher_names_tool("Bash(", "Read"));
     }
 
     #[test]
