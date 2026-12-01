@@ -1149,9 +1149,6 @@ impl SessionStore {
         }
     }
 
-    /// Log a compression-regret signal. `kind` is "rerun" (byte-identical
-    /// output re-produced within the regret window) or "expand" (a
-
     /// Log a compression-regret signal. `kind` is `"rerun"` (byte-identical
     /// output re-produced within the regret window) or `"expand"` (a
     /// `§ref:…§` token expanded back to original bytes). `gap_secs` is the
