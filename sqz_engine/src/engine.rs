@@ -729,6 +729,19 @@ impl SqzEngine {
         self.confidence_router.route(content)
     }
 
+    /// Whether the active preset enables schema-aware JSON projection.
+    /// A preset that does not configure projection leaves it on, which
+    /// is how the pipeline reads it.
+    pub fn json_projection_enabled(&self) -> bool {
+        let preset = self.preset.lock().unwrap();
+        preset
+            .compression
+            .json_projection
+            .as_ref()
+            .map(|c| c.enabled)
+            .unwrap_or(true)
+    }
+
     /// Whether content must stay out of the persistent cache.
     pub fn never_store(&self, content: &str) -> bool {
         self.confidence_router.never_store(content)

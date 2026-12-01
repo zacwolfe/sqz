@@ -261,7 +261,7 @@ impl ProxyState {
         // A declared outputSchema makes structuredContent contractual, so it
         // is never projected away.
         if !self.tools_with_schema.contains(tool_name) {
-            Self::rewrite_structured_content(msg);
+            self.rewrite_structured_content(msg);
         }
 
         let Some(content) = msg
@@ -325,7 +325,7 @@ impl ProxyState {
 
     /// Project oversized structuredContent so large tool payloads shrink.
     /// Errors are left untouched: callers already skip isError results.
-    fn rewrite_structured_content(msg: &mut serde_json::Value) {
+    fn rewrite_structured_content(&self, msg: &mut serde_json::Value) {
         let Some(sc) = msg.pointer_mut("/result/structuredContent") else {
             return;
         };
@@ -333,6 +333,16 @@ impl ProxyState {
             return;
         }
         let input = sc.to_string();
+        // Mirror the text path's gates (see pipeline.rs): a payload under
+        // the size floor, routed Safe, or with projection switched off is
+        // shipped untouched.
+        if input.len() <= 100
+            || self.engine.route_compression_mode(&input)
+                == sqz_engine::confidence_router::CompressionMode::Safe
+            || !self.engine.json_projection_enabled()
+        {
+            return;
+        }
         let mut config = ProjectionConfig::default().with_env_overrides();
         config.hint_omitted_fields = false;
         let Ok(result) = project_json(&input, &config) else {
@@ -1075,12 +1085,9 @@ mod tests {
 
     #[test]
     fn structured_content_projects_bookkeeping_fields() {
-        let mut msg = serde_json::json!({
-            "result": { "structuredContent": {
-                "id": 42, "name": "Alice", "etag": "abc123"
-            }}
-        });
-        ProxyState::rewrite_structured_content(&mut msg);
+        let (state, _dir) = test_state();
+        let mut msg = bookkeeping_payload();
+        state.rewrite_structured_content(&mut msg);
         let sc = msg.pointer("/result/structuredContent").unwrap();
         assert_eq!(sc["id"], 42);
         assert_eq!(sc["name"], "Alice");
@@ -1090,20 +1097,89 @@ mod tests {
 
     #[test]
     fn structured_content_untouched_when_nothing_is_dropped() {
+        let (state, _dir) = test_state();
         let mut msg = serde_json::json!({
-            "result": { "structuredContent": { "id": 42, "name": "Alice" } }
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            } }
         });
         let before = msg.pointer("/result/structuredContent").unwrap().clone();
-        ProxyState::rewrite_structured_content(&mut msg);
+        state.rewrite_structured_content(&mut msg);
         assert_eq!(msg.pointer("/result/structuredContent").unwrap(), &before);
     }
 
     #[test]
     fn structured_content_left_alone_when_the_payload_is_null() {
+        let (state, _dir) = test_state();
         let mut msg = serde_json::json!({ "result": { "structuredContent": null } });
-        ProxyState::rewrite_structured_content(&mut msg);
+        state.rewrite_structured_content(&mut msg);
         let sc = msg.pointer("/result/structuredContent").unwrap();
         assert!(sc.is_null(), "null payload should stay null: {sc}");
+    }
+
+    #[test]
+    fn structured_content_below_the_size_floor_is_kept() {
+        let (state, _dir) = test_state();
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": { "etag": "abc123" } }
+        });
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(msg.pointer("/result/structuredContent").unwrap()["etag"], "abc123");
+    }
+
+    #[test]
+    fn structured_content_routed_safe_is_kept() {
+        let (state, _dir) = test_state();
+        // Only a bare JSON string can reach the router's Safe branch:
+        // a serialized object starts with `{`, so no risk pattern that
+        // requires a line-start match can fire. The secret line at the
+        // front of the string is what routes it Safe.
+        let secret = "password: hunter2-prod-secret left byte exact by the \
+                      proxy because a secret line routes the payload Safe";
+        let mut msg = serde_json::json!({ "result": { "structuredContent": secret } });
+        let payload = msg.pointer("/result/structuredContent").unwrap().to_string();
+        assert!(payload.len() > 100, "must exceed the size floor: {payload}");
+        assert!(matches!(
+            state.engine.route_compression_mode(&payload),
+            sqz_engine::confidence_router::CompressionMode::Safe
+        ));
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(
+            msg.pointer("/result/structuredContent").unwrap(),
+            &serde_json::json!(secret)
+        );
+    }
+
+    #[test]
+    fn structured_content_kept_when_projection_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("sessions.db");
+        let mut preset = sqz_engine::Preset::default();
+        preset.compression.json_projection = Some(sqz_engine::preset::JsonProjectionConfig {
+            enabled: false, summarize_deep: false, max_depth: 8
+        });
+        let engine = SqzEngine::with_preset_and_store(preset, &store).unwrap();
+        let state = ProxyState {
+            engine,
+            pending: HashMap::new(),
+            compress_descriptions: true,
+            no_cache: false,
+            lazy_tools: false,
+            tool_docs: HashMap::new(),
+            tools_with_schema: HashSet::new(),
+        };
+        let mut msg = bookkeeping_payload();
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(msg.pointer("/result/structuredContent").unwrap()["etag"], "abc123");
+    }
+
+    #[test]
+    fn structured_content_projected_on_the_happy_path() {
+        let (state, _dir) = test_state();
+        let mut msg = bookkeeping_payload();
+        state.rewrite_structured_content(&mut msg);
+        assert!(msg.pointer("/result/structuredContent").unwrap().get("etag").is_none());
     }
 
     fn schema_tools() -> serde_json::Value {
@@ -1118,7 +1194,8 @@ mod tests {
     fn bookkeeping_payload() -> serde_json::Value {
         serde_json::json!({
             "result": { "structuredContent": {
-                "id": 42, "name": "Alice", "etag": "abc123"
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
             }}
         })
     }
