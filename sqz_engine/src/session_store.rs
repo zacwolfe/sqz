@@ -1137,12 +1137,16 @@ impl SessionStore {
         if hash.is_empty() {
             return Ok(None);
         }
+        // Hashes are stored as lowercase hex ({:x}), so a caller-supplied
+        // uppercase prefix has to be folded before the range comparison.
+        let lower = hash.to_ascii_lowercase();
         let mut stmt = self.db.prepare(
             "SELECT cmd_full FROM compression_log \
-             WHERE content_hash LIKE ?1 || '%' AND cmd_full IS NOT NULL \
+             WHERE content_hash >= ?1 AND content_hash < ?1 || char(0xFF) \
+             AND cmd_full IS NOT NULL \
              ORDER BY id DESC LIMIT 1",
         )?;
-        match stmt.query_row(params![hash], |row| row.get::<_, String>(0)) {
+        match stmt.query_row(params![lower], |row| row.get::<_, String>(0)) {
             Ok(cmd) => Ok(Some(cmd)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(SqzError::SessionStore(e)),
@@ -2648,6 +2652,44 @@ mod tests {
         apply_schema(&store.db).unwrap();
 
         assert_eq!(content_hash_index_count(&store), 1);
+    }
+
+    /// command_for_hash resolves a full hash and a unique prefix, folds a
+    /// caller-supplied uppercase prefix, and answers from the content hash
+    /// index instead of scanning the whole log.
+    #[test]
+    fn command_for_hash_uses_the_content_hash_index() {
+        let store = in_memory_store();
+        let hash = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+        store
+            .log_compression_hashed(100, 40, &[], "cargo test", None, Some(hash))
+            .unwrap();
+
+        assert_eq!(store.command_for_hash(hash).unwrap().as_deref(), Some("cargo test"));
+        assert_eq!(store.command_for_hash("ab12").unwrap().as_deref(), Some("cargo test"));
+        assert_eq!(store.command_for_hash("AB12").unwrap().as_deref(), Some("cargo test"));
+        assert_eq!(store.command_for_hash("").unwrap(), None);
+        assert_eq!(store.command_for_hash("ffff").unwrap(), None);
+
+        let mut stmt = store
+            .db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT cmd_full FROM compression_log \
+                 WHERE content_hash >= ?1 AND content_hash < ?1 || char(0xFF) \
+                 AND cmd_full IS NOT NULL \
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["ab12"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan = plan.join("\n");
+        assert!(
+            plan.contains("USING INDEX idx_compression_log_content_hash"),
+            "expected an index scan, got plan: {plan}"
+        );
     }
 
     // ── Property-based tests ──────────────────────────────────────────────────
