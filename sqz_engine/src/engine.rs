@@ -742,6 +742,22 @@ impl SqzEngine {
             .unwrap_or(true)
     }
 
+    /// Projection settings for the active preset, with the `SQZ_JSON_*`
+    /// environment overrides applied on top.
+    pub fn projection_config(&self) -> crate::json_projection::ProjectionConfig {
+        let preset = self.preset.lock().unwrap();
+        let mut config = match preset.compression.json_projection.as_ref() {
+            Some(projection) => crate::json_projection::ProjectionConfig {
+                summarize_deep: projection.summarize_deep,
+                max_depth: projection.max_depth as usize,
+                ..crate::json_projection::ProjectionConfig::default()
+            },
+            None => crate::json_projection::ProjectionConfig::default(),
+        };
+        config = config.with_env_overrides();
+        config
+    }
+
     /// Whether content must stay out of the persistent cache.
     pub fn never_store(&self, content: &str) -> bool {
         self.confidence_router.never_store(content)

@@ -22,13 +22,13 @@
 //! Error results, non-text content, notifications, and every client→server
 //! message (except `sqz_expand` calls) pass through verbatim.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sqz_engine::{project_json, ProjectionConfig, Result, SqzEngine, SqzError};
+use sqz_engine::{project_json, Result, SqzEngine, SqzError};
 
 const EXPAND_TOOL_NAME: &str = "sqz_expand";
 const HELP_TOOL_NAME: &str = "sqz_tool_help";
@@ -47,6 +47,17 @@ compression proxy.";
 const LAZY_TOOLS_NOTE: &str = " Tool descriptions are shortened to one \
 sentence to save context; call the sqz_tool_help tool with a tool name to \
 read the full original documentation.";
+
+/// What `tools/list` said about one tool's `outputSchema`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchemaState {
+    /// The tool's `tools/list` entry declared an `outputSchema`, so its
+    /// `structuredContent` is contractual and must never be projected.
+    Has,
+    /// `tools/list` described the tool and declared no `outputSchema`, so its
+    /// `structuredContent` may be projected.
+    None,
+}
 
 /// What kind of response we expect for an outstanding request id.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,9 +80,10 @@ struct ProxyState {
     /// Original tool descriptions captured from tools/list responses,
     /// keyed by tool name. Only populated in lazy mode.
     tool_docs: HashMap<String, String>,
-    /// Tools whose `tools/list` entry declared an `outputSchema`. Their
-    /// `structuredContent` is contractual, so projection must skip them.
-    tools_with_schema: HashSet<String>,
+    /// Per-tool `outputSchema` knowledge from `tools/list`. A tool with no
+    /// entry has never been described, so its `structuredContent` is left
+    /// byte-identical rather than guessed at.
+    tool_schema_state: HashMap<String, SchemaState>,
 }
 
 impl ProxyState {
@@ -89,7 +101,20 @@ impl ProxyState {
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let id = msg.get("id").cloned();
 
+        // A notification that tools list has changed should also clear tool schema state.
+        if method == "notifications/tools/list_changed" {
+            self.tool_schema_state.clear();
+        }
+
         if let Some(id) = id {
+            // A `tools/list` request without a cursor is the first page of a
+            // new cycle. Responses for the remaining pages must merge into
+            // what the earlier pages recorded, so this is the only point that
+            // may drop the map: a paginated list arrives as several responses.
+            if method == "tools/list" && msg.pointer("/params/cursor").is_none() {
+                self.tool_schema_state.clear();
+            }
+
             let kind = match method {
                 "initialize" => Pending::Initialize,
                 "tools/list" => Pending::ToolsList,
@@ -178,15 +203,18 @@ impl ProxyState {
         };
         // A declared outputSchema makes structuredContent contractual, so the
         // set is rebuilt from every list instead of being merged into.
-        self.tools_with_schema.clear();
         for tool in tools.iter() {
             let Some(name) = tool.get("name").and_then(|n| n.as_str()) else {
                 continue;
             };
-            if tool.get("outputSchema").is_some() {
-                self.tools_with_schema.insert(name.to_string());
-            }
+            let state = if tool.get("outputSchema").is_some() {
+                SchemaState::Has
+            } else {
+                SchemaState::None
+            };
+            self.tool_schema_state.insert(name.to_string(), state);
         }
+
         if self.lazy_tools {
             // One sentence per tool; originals stashed for sqz_tool_help.
             // Schemas are untouched — the protocol needs them to call.
@@ -258,11 +286,13 @@ impl ProxyState {
         if is_error {
             return;
         }
-        // A declared outputSchema makes structuredContent contractual, so it
-        // is never projected away.
-        if !self.tools_with_schema.contains(tool_name) {
+        // Projection is only safe for tools `tools/list` described without an
+        // `outputSchema`; a schema makes the payload contractual, and a tool
+        // that was never described is left alone rather than guessed at.
+        if self.tool_schema_state.get(tool_name) == Some(&SchemaState::None) {
             self.rewrite_structured_content(msg);
         }
+
 
         let Some(content) = msg
             .pointer_mut("/result/content")
@@ -343,7 +373,7 @@ impl ProxyState {
         {
             return;
         }
-        let mut config = ProjectionConfig::default().with_env_overrides();
+        let mut config = self.engine.projection_config();
         config.hint_omitted_fields = false;
         let Ok(result) = project_json(&input, &config) else {
             return;
@@ -474,7 +504,7 @@ pub fn run_proxy(
         no_cache,
         lazy_tools,
         tool_docs: HashMap::new(),
-        tools_with_schema: HashSet::new(),
+        tool_schema_state: HashMap::new(),
     }));
     let child_stdin = Arc::new(Mutex::new(child_stdin));
 
@@ -563,7 +593,7 @@ mod tests {
                 no_cache: false,
                 lazy_tools: false,
                 tool_docs: HashMap::new(),
-                tools_with_schema: HashSet::new(),
+                tool_schema_state: HashMap::new(),
             },
             dir,
         )
@@ -1167,7 +1197,7 @@ mod tests {
             no_cache: false,
             lazy_tools: false,
             tool_docs: HashMap::new(),
-            tools_with_schema: HashSet::new(),
+            tool_schema_state: HashMap::new(),
         };
         let mut msg = bookkeeping_payload();
         state.rewrite_structured_content(&mut msg);
@@ -1201,13 +1231,19 @@ mod tests {
     }
 
     #[test]
-    fn schema_flags_record_only_tools_with_output_schema() {
+    fn schema_flags_record_every_listed_tool() {
         let (mut state, _dir) = test_state();
         let mut list = schema_tools();
         state.rewrite_tools_list(&mut list);
-        assert_eq!(state.tools_with_schema.len(), 1);
-        assert!(state.tools_with_schema.contains("get_weather"));
-        assert!(!state.tools_with_schema.contains("list_files"));
+        assert_eq!(state.tool_schema_state.len(), 2);
+        assert_eq!(
+            state.tool_schema_state.get("get_weather"),
+            Some(&SchemaState::Has)
+        );
+        assert_eq!(
+            state.tool_schema_state.get("list_files"),
+            Some(&SchemaState::None)
+        );
     }
 
     #[test]
@@ -1238,18 +1274,220 @@ mod tests {
     }
 
     #[test]
-    fn schema_flags_clear_when_a_later_list_drops_the_schema() {
+    fn schema_flags_update_when_a_later_list_drops_the_schema() {
         let (mut state, _dir) = test_state();
         let mut first = schema_tools();
         state.rewrite_tools_list(&mut first);
+        assert_eq!(state.tool_schema_state.len(), 2);
+        // Drive the request layer properly - this triggers the reset in on_client_message
+        let req = serde_json::json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/list" });
+        state.on_client_message(&req.to_string()).unwrap();
         let mut second = serde_json::json!({
             "result": { "tools": [ { "name": "get_weather" } ] }
         });
         state.rewrite_tools_list(&mut second);
-        assert!(state.tools_with_schema.is_empty());
+        // After processing the second tools list, only get_weather should be tracked
+        assert_eq!(state.tool_schema_state.len(), 1);
+        assert_eq!(
+            state.tool_schema_state.get("get_weather"),
+            Some(&SchemaState::None)
+        );
         let mut msg = bookkeeping_payload();
         state.rewrite_tool_result(&mut msg, "get_weather");
         let sc = msg.pointer("/result/structuredContent").unwrap();
         assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
+    }
+
+    #[test]
+    fn two_page_tools_list_with_schema_preserves_structured_content() {
+        let (mut state, _dir) = test_state();
+
+        // First page: get_weather with outputSchema
+        let first_page = serde_json::json!({
+            "result": { "tools": [
+                { "name": "get_weather", "outputSchema": { "type": "object" } }
+            ]}
+        });
+        state.rewrite_tools_list(&mut first_page.clone());
+
+        // Second page: list_files without outputSchema (with nextCursor)
+        let second_page = serde_json::json!({
+            "result": { "tools": [
+                { "name": "list_files" }
+            ], "nextCursor": "cursor123"}
+        });
+        state.rewrite_tools_list(&mut second_page.clone());
+
+        // Now get_weather should still be tracked with Has schema
+        assert_eq!(*state.tool_schema_state.get("get_weather").unwrap(), SchemaState::Has);
+        assert_eq!(*state.tool_schema_state.get("list_files").unwrap(), SchemaState::None);
+
+        // Test that structuredContent for get_weather is preserved (not projected)
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        });
+        state.rewrite_tool_result(&mut msg, "get_weather");
+
+        // Etag should still be present since get_weather has a schema
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["etag"], "abc123");
+    }
+
+    #[test]
+    fn notifications_tools_list_changed_resets_cache() {
+        let (mut state, _dir) = test_state();
+
+        // Seed a schema
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+
+        // Send the notification to reset cache
+        let notification = serde_json::json!({
+            "method": "notifications/tools/list_changed"
+        });
+        assert!(state.on_client_message(&notification.to_string()).unwrap().is_none());
+
+        // After reset, no tools should be tracked
+        assert_eq!(state.tool_schema_state.len(), 0);
+
+        // Now a result for get_weather should be projected (since it's not in schema state)
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        });
+        state.rewrite_tool_result(&mut msg, "get_weather");
+
+        // Etag should be dropped since there's no schema tracking
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(
+            sc["etag"], "abc123",
+            "an unknown tool must be left byte-identical: {sc}"
+        );
+    }
+
+    #[test]
+    fn unknown_tool_structured_content_preserved() {
+        // No tools listed at all, so no schema tracking
+        let (mut state, _dir) = test_state();
+
+        // A result for an unknown tool should be preserved as-is
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        });
+        state.rewrite_tool_result(&mut msg, "mystery_tool");
+
+        // Etag should still be present since tool is unknown (not projected)
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["etag"], "abc123");
+    }
+
+    #[test]
+    fn schema_bearing_payload_with_empty_arrays_preserved() {
+        // Test that a payload with empty arrays is preserved when tool has outputSchema
+        let (mut state, _dir) = test_state();
+
+        // Seed the schema
+        let mut list = serde_json::json!({
+            "result": { "tools": [
+                { "name": "get_weather", "outputSchema": { "type": "object" } }
+            ]}
+        });
+        state.rewrite_tools_list(&mut list);
+
+        // Test payload with empty arrays
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "etag": "abc123",
+                "items": [],
+                "nested": {"tags": [], "ok": true}
+            }}
+        });
+        state.rewrite_tool_result(&mut msg, "get_weather");
+
+        // Etag should be preserved since get_weather has a schema
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["etag"], "abc123");
+    }
+
+    #[test]
+    fn preset_depth_settings_affect_projection() {
+        // Create two engines with different max_depth settings
+        let dir1 = tempfile::tempdir().unwrap();
+        let store1 = dir1.path().join("sessions.db");
+        let mut preset1 = sqz_engine::Preset::default();
+        preset1.compression.json_projection = Some(sqz_engine::preset::JsonProjectionConfig {
+            enabled: true, summarize_deep: true, max_depth: 2
+        });
+        let engine1 = SqzEngine::with_preset_and_store(preset1, &store1).unwrap();
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = dir2.path().join("sessions.db");
+        let mut preset2 = sqz_engine::Preset::default();
+        preset2.compression.json_projection = Some(sqz_engine::preset::JsonProjectionConfig {
+            enabled: true, summarize_deep: true, max_depth: 10
+        });
+        let engine2 = SqzEngine::with_preset_and_store(preset2, &store2).unwrap();
+
+        // Create two states with different engines
+        let mut state1 = ProxyState {
+            engine: engine1,
+            pending: HashMap::new(),
+            compress_descriptions: true,
+            no_cache: false,
+            lazy_tools: false,
+            tool_docs: HashMap::new(),
+            tool_schema_state: HashMap::new(),
+        };
+
+        let mut state2 = ProxyState {
+            engine: engine2,
+            pending: HashMap::new(),
+            compress_descriptions: true,
+            no_cache: false,
+            lazy_tools: false,
+            tool_docs: HashMap::new(),
+            tool_schema_state: HashMap::new(),
+        };
+
+        // Create a deeply nested payload (more than 10 levels) that exceeds the 100 byte floor
+        let mut payload = serde_json::json!({
+            "level1": { "level2": { "level3": { "level4": { "level5": {
+                "level6": { "level7": { "level8": { "level9": { "level10": {
+                    "level11": { "final": "value" }
+                } } } } }
+            } } } } }
+        });
+        for i in 0..40 {
+            payload[format!("record_{i}")] = serde_json::json!({
+                "id": i,
+                "title": "a long descriptive title that pads the payload well past the projection size floor",
+                "body": "a long descriptive body that pads the payload well past the projection size floor",
+                "status": "open"
+            });
+        }
+
+        let mut msg1 = serde_json::json!({
+            "result": { "structuredContent": payload }
+        });
+
+        let mut msg2 = serde_json::json!({
+            "result": { "structuredContent": payload }
+        });
+
+        state1.rewrite_structured_content(&mut msg1);
+        state2.rewrite_structured_content(&mut msg2);
+
+        let result1 = serde_json::to_string(&msg1).unwrap();
+        let result2 = serde_json::to_string(&msg2).unwrap();
+
+        assert_ne!(result1, result2);
     }
 }
