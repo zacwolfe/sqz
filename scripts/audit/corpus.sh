@@ -31,6 +31,22 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# The gate must measure sqz, not the caller's shell. An exported SQZ_* knob
+# (SQZ_JSON_SUMMARIZE_DEEP, SQZ_JSON_MAX_DEPTH, SQZ_NO_ABBREV, SQZ_NO_JSON,
+# SQZ_QUIET) silently changes what a fixture compresses to, so every inherited
+# SQZ_* variable except the binary path is dropped and named once.
+sqz_bin=$SQZ_BIN
+ignored=
+for sqz_var in $(env | sed -n 's/^\(SQZ_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    [ "$sqz_var" = "SQZ_BIN" ] && continue
+    unset "$sqz_var"
+    ignored="$ignored $sqz_var"
+done
+SQZ_BIN=$sqz_bin
+if [ -n "$ignored" ]; then
+    echo "corpus: ignoring inherited SQZ variables:$ignored"
+fi
+
 results=$(mktemp)
 trap 'rm -f "$results"' EXIT
 
