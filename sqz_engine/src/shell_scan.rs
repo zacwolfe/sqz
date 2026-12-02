@@ -1034,14 +1034,72 @@ const WRAPPER_FLAGS_WITH_VALUE: &[&str] =
         "-u", "-g", "-p", "-U", "-C", "-D", "-n"
     ];
 
+/// Strip one level of enclosing subshell parentheses from a command label.
+fn strip_wrapping_subshell(text: &str) -> &str {
+    let mut s = text.trim();
+    loop {
+        if s.len() < 2 || !s.starts_with('(') || !s.ends_with(')') {
+            return s;
+        }
+        let inner = &s[1..s.len() - 1];
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut closes_at_end = true;
+        for c in inner.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match quote {
+                Some(q) => {
+                    if c == '\\' && q == '"' {
+                        escaped = true;
+                    } else if c == q {
+                        quote = None;
+                    }
+                }
+                None => match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        if depth == 0 {
+                            closes_at_end = false;
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if !closes_at_end || depth != 0 || quote.is_some() {
+            return s;
+        }
+        s = inner.trim();
+    }
+}
+
+/// Strip trailing background markers (`&`) from a command label.
+fn strip_trailing_background(text: &str) -> &str {
+    let mut s = text.trim();
+
+    while s.ends_with('&') {
+        s = &s[..s.len() - 1].trim_end();
+    }
+
+    s
+}
+
 /// First command word of a label - the report's grouping key
 /// (`git status` and `git diff` both group under `git`).
+/// Subshell parentheses and trailing background markers are removed
+/// before the label is parsed.
 ///
 /// Context-only segments (`cd`, `export`), wrappers and environment
 /// assignments are skipped, so a list groups under the command that
 /// produced the output.
 pub fn group_key(label: &str) -> String {
-    let text = label.trim_end();
+    let text = strip_wrapping_subshell(strip_trailing_background(label));
     let mut scan = Scanner::new(text);
     if scan.list(false).is_err() || !scan.pending.is_empty() || scan.heredoc {
         return "(unknown)".to_string();
@@ -1512,6 +1570,13 @@ mod tests {
         assert_eq!(group_key("a && b && c"), "a");
         assert_eq!(group_key("") , "(unknown)");
         assert_eq!(group_key("git status --short"), "git");
+        assert_eq!(group_key("(cargo test)"), "cargo");
+        assert_eq!(group_key("(cd repo && cargo test)"), "cargo");
+        assert_eq!(group_key("cargo test &"), "cargo");
+        assert_eq!(group_key("(cargo test) &"), "cargo");
+        assert_eq!(group_key("(cd repo && cargo test) &"), "cargo");
+        assert_eq!(group_key("( cargo test )"), "cargo");
+        assert_eq!(group_key("nohup cargo test &"), "cargo");
     }
 
     #[test]
