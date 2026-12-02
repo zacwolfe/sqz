@@ -2,10 +2,10 @@ fixture	bytes_in	bytes_out	pct_saved	fallback
 api.json	16637	6991	57	0
 cargo_test.txt	17769	562	96	0
 docker_build.txt	16910	743	95	0
-git_diff_multi.txt	17450	16467	5	0
+git_diff_multi.txt	17450	15818	9	0
 ls_la.txt	29475	5932	79	0
 npm_install.txt	22355	718	96	0
-progress_cr.txt	14844	4000	73	0
+progress_cr.txt	14844	44	99	0
 pytest.txt	23378	725	96	0
 server_log.txt	28722	8734	69	0
 sql_migration.txt	20978	20978	0	0
