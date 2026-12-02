@@ -176,3 +176,59 @@ fn prose_containing_atat_hunk_header_is_not_tagged_as_diff() {
         result.stages_applied
     );
 }
+
+#[test]
+fn a_combined_diff_is_tagged_as_a_diff() {
+    let (engine, _dir) = engine();
+
+    // A realistic `git diff --cc` payload: two parents, so every hunk header
+    // carries three ranges and changed lines are prefixed with two columns.
+    let input = r#"diff --cc src/merge.rs
+index 1a2b3c4,5d6e7f8..9a0b1c2 100644
+--- a/src/merge.rs
++++ b/src/merge.rs
+@@@ -10,7 -10,7 +10,9 @@@ fn merge(a: i32, b: i32) -> i32 {
+  let total = 0;
+-  let x = 5;
+ - let y = 6;
+++  let scaled = a * b;
+++  let offset = scaled + 1;
+  println!("Result: {}", total);
+  println!("Result: {}", total + 1);
+  println!("Result: {}", total + 2);
+  println!("Result: {}", total + 3);
+@@@ -20,5 -20,5 +25,7 @@@ fn split(a: i32) -> (i32, i32) {
+  let left = a / 2;
+-  let right = a % 2;
+ - let rest = a - left;
+++  let rem = a % 2;
+++  let half = a / 2;
+  println!("left: {}", left);
+  println!("right: {}", right);
+@@@ -30,3 -30,3 +38,5 @@@ fn finish() -> i32 {
+  let base = 40;
+-  return base + 2;
+ - return base - 1;
+++  let bump = 2;
+++  return base + bump;
+  // end of file
+  // trailing note
+  // trailing note two
+"#;
+    assert!(input.len() > 400, "fixture must be a realistic size");
+
+    let result = engine
+        .compress_with_mode(input, CompressionMode::Default)
+        .expect("compress should succeed");
+
+    assert!(
+        result.stages_applied.iter().any(|s| s == "diff_payload"),
+        "a combined diff must be tagged: {:?}",
+        result.stages_applied
+    );
+
+    // Every change line should survive verbatim in the output
+    for line in input.lines().filter(|l| l.starts_with('+') || l.starts_with('-')) {
+        assert!(result.data.contains(line), "changed line dropped: {:?}", line);
+    }
+}

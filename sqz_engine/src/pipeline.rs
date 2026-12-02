@@ -1658,19 +1658,22 @@ fn main() {
     }
 }
 fn looks_like_git_diff(content: &str) -> bool {
-    // A git diff always starts with "diff --git" or contains hunk headers
-    // of the form "@@ -... +... @@"
+    // A git diff always starts with "diff --git", "diff --cc", or "diff --combined"
+    // or contains hunk headers of the form "@@ -... +... @@" or "@@@ -... -... +... @@@"
     //
     // However, prose quoting a single hunk header like "@@ -1,2 +1,3 @@" must not return true.
     // We require both a --- and +++ header pair before an @@ hunk header to ensure
     // we're looking at a real diff, not just quoted text.
-    if content.starts_with("diff --git") {
+    if content.starts_with("diff --git")
+        || content.starts_with("diff --cc")
+        || content.starts_with("diff --combined")
+    {
         return true;
     }
     let mut seen_old = false;
     let mut seen_new = false;
     for line in content.lines() {
-        if seen_new && line.starts_with("@@ -") {
+        if seen_new && (line.starts_with("@@ -") || line.starts_with("@@@ -")) {
             return true;
         }
         if line.starts_with("+++ ") && seen_old {
