@@ -2864,7 +2864,13 @@ fn cmd_stats(session_id: Option<String>, project: Option<String>, breakdown: boo
 
     // Handle --project list
     if project.as_deref() == Some("list") {
-        let projects = engine.session_store().list_projects().unwrap_or_default();
+        let projects = match engine.session_store().list_projects() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[sqz] cannot list projects: {e}");
+                std::process::exit(1);
+            }
+        };
         if projects.is_empty() {
             println!("{}", colors::yellow("[sqz] No per-project data yet. New compressions will be tagged automatically."));
             return;

@@ -1407,7 +1407,7 @@ impl SessionStore {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, u32>(1)?,
-                row.get::<_, u64>(2)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
             ))
         }).map_err(SqzError::SessionStore)?;
 
@@ -2823,5 +2823,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn list_projects_keeps_projects_with_negative_savings() {
+        let store = in_memory_store();
+        store
+            .log_compression_with_project(1000, 200, &[], "cli", Some("/proj/positive"))
+            .unwrap();
+        store
+            .log_compression_with_project(100, 400, &[], "cli", Some("/proj/negative"))
+            .unwrap();
+        let projects = store.list_projects().unwrap();
+        let dirs: Vec<&str> = projects.iter().map(|(d, _, _)| d.as_str()).collect();
+        assert!(dirs.contains(&"/proj/positive"), "{dirs:?}");
+        assert!(dirs.contains(&"/proj/negative"), "{dirs:?}");
+        let negative = projects
+            .iter()
+            .find(|(d, _, _)| d == "/proj/negative")
+            .unwrap();
+        assert_eq!(negative.2, 0, "negative savings clamp to zero");
     }
 }
