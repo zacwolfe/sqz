@@ -722,10 +722,10 @@ the host or the protocol, not another pipeline stage.
 - `npx <runner>` and `deno test` now reach the test formatter (41ed09f, sqz_engine/src/cmd_formatters/mod.rs).
 - JSON projection names the fields it drops in a `_sqz_omitted` key, on by default and disabled with `SQZ_NO_JSON_HINT=1` (55bcef9, sqz_engine/src/json_projection.rs).
 - Source code is no longer head/tail capped or passed to line-dropping stages (92ea96d, 51b20af, sqz_engine/src/pipeline.rs).
-- MCP `structuredContent` is now projected in `tools/call` and `resources/read` results, dropping bookkeeping keys such as `etag` and empty arrays (33d72c9, sqz-mcp/src/proxy.rs).
+- MCP `structuredContent` is projected only when `tools/list` described the tool and declared no `outputSchema`; a declared schema makes the payload contractual, and a tool that was never described is left byte-identical (33d72c9, a511cfb, sqz-mcp/src/proxy.rs).
 - `Read` results are answered losslessly: only `file.content` is replaced, escape bytes are the only thing removed, `keeps_every_line` refuses any reply where a line moved, and structured data (`json`/`jsonc`/`jsonl`/`ndjson`/`yaml`/`yml`/`toml`/`ini`/`csv`/`tsv`/`xml`, or JSON content) is left byte exact (b22c4db, 6312d8b).
 - `sqz doctor` reports a Claude settings file that installs the hook without a required matcher, and stays quiet when no sqz hook is present at all (1ed3238, 1000200, sqz_engine/src/tool_hooks.rs).
-- `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its context overhead section, as bytes and as an estimated token count, and names how many projects carry it (0dba560, sqz/src/doctor.rs). On this machine that is 4,250 bytes in one project, about 1,063 tokens.
+- `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its context overhead section, as bytes and as an estimated token count, and names how many projects carry it (0dba560, 9300504, sqz/src/doctor.rs). The figure is the size of the largest block it found, not a sum across projects.
 
 ## Untapped opportunities (261129 survey)
 
