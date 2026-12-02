@@ -792,6 +792,8 @@ impl CompressionStage for GitDiffFoldStage {
                     || l.starts_with("index ")
                     || l.starts_with("--- ")
                     || l.starts_with("+++ ")
+                    || l.starts_with("[identical change:")
+                    || (l.starts_with("  a/") && l.contains(" b/") && l.contains("@@"))
             })
             .collect();
 

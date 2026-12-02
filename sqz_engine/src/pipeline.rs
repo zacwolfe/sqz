@@ -187,6 +187,24 @@ impl CompressionPipeline {
         // truncation is skipped once the fold has run.
         let mut diff_folded = false;
         let mut condensed: Option<(String, String)> = None;
+        let is_json_input = ToonEncoder::is_json(input);
+
+        // Identical-change diff folding: a mechanical refactor repeats one hunk
+        // body across many files. The exemplar stays verbatim and every other
+        // file in the group becomes one reference line carrying its path and
+        // its `@@` headers, so the diff still says where every change landed.
+        // Bodies must be byte-identical (digits included), so nothing is masked
+        // or inferred. Runs before the generic stages so they see the folded
+        // buffer. Skipped on the lossless path.
+        if !lossless && !is_json_input && content.raw.len() > 400 {
+            if let Ok(Some(fold)) =
+                crate::rle_compressor::collapse_identical_diff_files(&content.raw, 3, 6)
+            {
+                content.raw = fold.text;
+                diff_folded = true;
+                stages_applied.push("diff_fold".to_owned());
+            }
+        }
 
         for stage in &self.stages {
             // On the lossless (file-read) path, run only the reversible stages.
@@ -245,23 +263,6 @@ impl CompressionPipeline {
                     content.raw = proj_result.data;
                     stages_applied.push("json_projection".to_owned());
                 }
-            }
-        }
-
-        // Identical-change diff folding: a mechanical refactor repeats one hunk
-        // body across many files. The exemplar stays verbatim and every other
-        // file in the group becomes one reference line carrying its path and
-        // its `@@` headers, so the diff still says where every change landed.
-        // Bodies must be byte-identical (digits included), so nothing is masked
-        // or inferred. Runs before the generic stages so they see the folded
-        // buffer. Skipped on the lossless path.
-        if !lossless && !is_json && content.raw.len() > 400 {
-            if let Ok(Some(fold)) =
-                crate::rle_compressor::collapse_identical_diff_files(&content.raw, 3, 6)
-            {
-                content.raw = fold.text;
-                diff_folded = true;
-                stages_applied.push("diff_fold".to_owned());
             }
         }
 

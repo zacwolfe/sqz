@@ -451,9 +451,6 @@ def generate_progress_cr():
     
     content = "".join(lines)
     
-    # Convert carriage returns to newlines as corpus tooling does
-    content = content.replace('\r', '\n')
-    
     # Ensure it's within range (12000-30000 bytes)
     if not (12000 <= len(content) <= 30000):
         raise AssertionError(f"progress_cr.txt: {len(content)} bytes, outside the 12000-30000 range")
