@@ -32,7 +32,11 @@ were repeat reads. First reads were 1,013,453 tokens and repeat reads 1,336,753.
 A repeat read that returns a `§ref:HASH§` costs about 13 tokens, so the upper
 bound on recoverable tokens is about 1.32M, or 15.9% of context. Those are upper
 bounds: they assume every repeat returned identical bytes and that no client
-behavior limits the saving.
+behavior limits the saving. The repeat count is now kept inside one transcript
+and cross-session identical reads are reported separately; the shares above were
+counted across the merged corpus, so they include a file read once in each of
+several sessions, and the raw transcripts are gone, so they were not recounted
+(6dffc0b, scripts/audit/transcripts.py).
 
 ## The tail dominates the average
 
@@ -168,6 +172,22 @@ fallback, so `pytest.txt` went from 8802 to 13612 for the same reason. Fix 05
 then made the loss legal by declaring it, and both fixtures came back smaller
 than before the rejections. Returning a reduction the verifier just rejected is
 the failure mode this series exists to remove.
+
+The quality_bench regression in this series had one cause, and it was not the
+diff detector. Commit `4123ff0` changed two things at once: `looks_like_git_diff`
+started requiring a `---`/`+++` pair next to the `@@` marker, and the CLI n-gram
+abbreviator started skipping any payload whose stages include `diff_payload`
+(`sqz/src/cli_proxy.rs`). Removing only the second change fails `quality_gates`
+in the `gh pr diff` case with
+`lost critical facts: ["+    if amount_cents <= 0 or amount_cents > charge.amount_cents:"]`,
+because the abbreviator replaces later occurrences of a repeated phrase with a
+legend symbol and the added guard line is the later occurrence. Reverting only
+`looks_like_git_diff` to `content.starts_with("diff --git") || content.contains("@@ -")`
+leaves the gate at `44.3% reduction, facts kept 359/359 (100.0%)` and passes.
+All three runs, the unmodified control and the two single-change reverts, used
+throwaway clones of `c3ab046` and `cargo test --locked -p sqz-cli --test quality_bench quality_gates`. The header
+pair change is a precision fix; the abbreviation exemption is what the benchmark
+was losing.
 
 ## What each fix does
 
@@ -722,10 +742,17 @@ the host or the protocol, not another pipeline stage.
 - `npx <runner>` and `deno test` now reach the test formatter (41ed09f, sqz_engine/src/cmd_formatters/mod.rs).
 - JSON projection names the fields it drops in a `_sqz_omitted` key, on by default and disabled with `SQZ_NO_JSON_HINT=1` (55bcef9, sqz_engine/src/json_projection.rs).
 - Source code is no longer head/tail capped or passed to line-dropping stages (92ea96d, 51b20af, sqz_engine/src/pipeline.rs).
-- MCP `structuredContent` is projected only when `tools/list` described the tool and declared no `outputSchema`; a declared schema makes the payload contractual, and a tool that was never described is left byte-identical (33d72c9, a511cfb, sqz-mcp/src/proxy.rs).
+- MCP `structuredContent` is projected only when `tools/list` described the tool and declared no `outputSchema`; a declared schema makes the payload contractual, and a tool that was never described is left byte-identical (33d72c9, a511cfb, 3b4eaba, sqz-mcp/src/proxy.rs).
 - `Read` results are answered losslessly: only `file.content` is replaced, escape bytes are the only thing removed, `keeps_every_line` refuses any reply where a line moved, and structured data (`json`/`jsonc`/`jsonl`/`ndjson`/`yaml`/`yml`/`toml`/`ini`/`csv`/`tsv`/`xml`, or JSON content) is left byte exact (b22c4db, 6312d8b).
 - `sqz doctor` reports a Claude settings file that installs the hook without a required matcher, and stays quiet when no sqz hook is present at all (1ed3238, 1000200, sqz_engine/src/tool_hooks.rs).
 - `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its context overhead section, as bytes and as an estimated token count, and names how many projects carry it (0dba560, 9300504, sqz/src/doctor.rs). The figure is the size of the largest block it found, not a sum across projects.
+- `looks_like_git_diff` accepts `diff --cc` and `diff --combined` headers and treats `@@@ -` as a hunk marker once a `---`/`+++` pair has been seen, while still refusing prose that quotes a single hunk header (082c714, sqz_engine/src/pipeline.rs).
+- The identical-change fold runs on the raw payload before the stage loop, so it fires on a real multi-file diff instead of on bodies the context folder already collapsed, and the fold's own marker lines count as changed lines (17d47d2, sqz_engine/src/pipeline.rs).
+- The verifier reads every frame marker on a line and accepts one only when it covers at least two frames, so a carriage-return redraw declared as `[xN frames]` no longer fails the content checks and falls back to its input (61e6ded, sqz_engine/src/verifier.rs).
+- Claude Code hook matchers follow the hooks reference: a plain matcher is an exact string or a `|`/`,` list compared exactly, anything else is an unanchored case-sensitive regex, and an invalid pattern falls back to a literal compare, so `Edit` no longer matches `NotebookEdit` or `bash|READ` match `read` (8454796, sqz_engine/src/tool_hooks.rs).
+- Per-project savings are read as a signed value and clamped at zero, because a row whose compressed size exceeded the original makes a project total legitimately negative, and a listing failure is now reported instead of printing nothing (2329689, sqz_engine/src/session_store.rs, sqz/src/main.rs).
+- `command_for_hash()` compares the hash against a half-open range instead of a prefix `LIKE`, so the lookup searches the content hash index rather than scanning the log, and an uppercase prefix is folded to lowercase first (835a38c, sqz_engine/src/session_store.rs).
+- `group_key()` strips one enclosing parenthesis level and trailing background markers before parsing, so a subshell or a backgrounded command groups under the command that emitted the output (c00220f, sqz_engine/src/shell_scan.rs).
 
 ## Untapped opportunities (261129 survey)
 
@@ -878,9 +905,11 @@ Three changes close the gap for future rows.
 - `command_for_hash()` resolves that hash to the most recent labelled
   compression row, so an `expand` names the command whose output it
   reopened.
-- `group_key()` in `replay.rs` strips `cd`, `export`, and bare assignments
-  before grouping and splits on a single `;`, so a shell list logs the
-  segment that emitted the output rather than the setup in front of it.
+- `group_key()` in `sqz_engine/src/shell_scan.rs` strips `cd`, `export`, and bare
+  assignments before grouping and splits on a single `;`, so a shell list logs the
+  segment that emitted the output rather than the setup in front of it. It
+  also drops one enclosing parenthesis level and trailing background markers
+  (c00220f).
 
 Three limits remain. `sqz compress` will keep recording `stdin`, which is
 correct there, and the fix does not relabel the 1,501 rows above. `sqz-mcp`
