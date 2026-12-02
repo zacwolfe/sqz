@@ -185,7 +185,8 @@ legend symbol and the added guard line is the later occurrence. Reverting only
 `looks_like_git_diff` to `content.starts_with("diff --git") || content.contains("@@ -")`
 leaves the gate at `44.3% reduction, facts kept 359/359 (100.0%)` and passes.
 All three runs, the unmodified control and the two single-change reverts, used
-throwaway clones of `c3ab046` and `cargo test --locked -p sqz-cli --test quality_bench quality_gates`. The header
+throwaway clones of `c3ab046` and the same command,
+`cargo test --locked -p sqz-cli --test quality_bench quality_gates`. The header
 pair change is a precision fix; the abbreviation exemption is what the benchmark
 was losing.
 
