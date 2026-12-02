@@ -403,6 +403,9 @@ impl Verifier {
 fn declares_omission(compressed: &str) -> bool {
     for line in compressed.lines() {
         let trimmed = line.trim();
+        if has_frame_marker(trimmed) {
+            return true;
+        }
         let lower = trimmed.to_lowercase();
         let marked = trimmed.starts_with('[')
             || trimmed.starts_with("//")
@@ -419,6 +422,34 @@ fn declares_omission(compressed: &str) -> bool {
         {
             return true;
         }
+    }
+    false
+}
+
+/// Whether `text` carries a carriage-return frame collapse marker.
+///
+/// A redraw capture is one newline-free line whose frames are separated by
+/// carriage returns, so the collapse marker lands at the end of the line
+/// rather than at its start. It counts as a declared omission only when it
+/// names a run of at least two frames; a single frame is not a collapse.
+fn has_frame_marker(text: &str) -> bool {
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("[x") {
+        let start = from + rel;
+        let rest = &text[start + 2..];
+        let digits = rest
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits > 0 && rest[digits..].starts_with(" frames]") {
+            if let Ok(frames) = rest[..digits].parse::<usize>() {
+                if frames >= 2 {
+                    return true;
+                }
+            }
+        }
+        from = start + 2;
     }
     false
 }
@@ -1275,5 +1306,41 @@ mod tests {
             || check(&large, &large_quoted),
         );
         assert!(ratio < 25.0, "1 MB took {ratio:.1}x as long as 100 KB");
+    }
+
+    #[test]
+    fn verify_accepts_declared_carriage_return_frame_collapse() {
+        let original: String = (1..=20)
+            .map(|i| format!("Processing file {i}/20 [{}%]\r", i * 5))
+            .collect();
+        let collapsed = crate::noise_run::collapse_noise_runs(&original, 4)
+            .expect("collapse should succeed")
+            .text;
+        assert!(
+            collapsed.contains("[x"),
+            "collapse must emit a frame marker: {collapsed:?}"
+        );
+        assert!(
+            declares_omission(&collapsed),
+            "frame marker must declare an omission: {collapsed:?}"
+        );
+        let result = Verifier::verify(&original, &collapsed);
+        assert!(
+            !result.checks_failed.iter().any(|(k, _)| k == "numeric_values"),
+            "collapsed frames must not fail numeric_values: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            result
+                .checks_failed
+                .iter()
+                .all(|(k, _)| k == "min_retention"),
+            "only the advisory min_retention check may fail: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            !result.fallback_triggered,
+            "declared collapse must not fall back"
+        );
     }
 }
