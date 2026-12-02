@@ -93,6 +93,7 @@ def parse_transcript(path):
                         'use_id': block.get('tool_use_id'),
                         'text': result_text(block),
                         'is_error': bool(block.get('is_error')),
+                        'transcript': str(path),
                     })
                 if block.get('permissionMode'):
                     modes[block['permissionMode']] += 1
@@ -167,8 +168,13 @@ def tool_rows(merged):
 
 
 def repeat_rows(merged):
-    seen = defaultdict(dict)
-    rows = {'calls': 0, 'tokens': 0, 'errors': 0, 'ok': 0}
+    """Count read repeats within one transcript and cross-transcript copies."""
+    seen = defaultdict(set)
+    within = defaultdict(set)
+    rows = {
+        'calls': 0, 'tokens': 0, 'errors': 0, 'ok': 0,
+        'identical_calls': 0, 'identical_tokens': 0,
+    }
     for call, result in resolved(merged):
         if not is_read(call):
             continue
@@ -176,12 +182,19 @@ def repeat_rows(merged):
         if not path:
             continue
         digest = hashlib.sha256(result['text'].encode()).hexdigest()
-        if digest not in seen[path]:
-            seen[path][digest] = tokens(result['text'])
-            continue
-        rows['calls'] += 1
-        rows['tokens'] += tokens(result['text'])
-        rows['errors' if result['is_error'] else 'ok'] += 1
+        transcript = result['transcript']
+        repeated = digest in within[(transcript, path)]
+        copied = digest in seen[path] and not repeated
+        within[(transcript, path)].add(digest)
+        seen[path].add(digest)
+        cost = tokens(result['text'])
+        if repeated:
+            rows['calls'] += 1
+            rows['tokens'] += cost
+            rows['errors' if result['is_error'] else 'ok'] += 1
+        elif copied:
+            rows['identical_calls'] += 1
+            rows['identical_tokens'] += cost
     return rows
 
 
@@ -241,6 +254,8 @@ def share(value, total):
 
 
 def print_report(merged):
+    print('token estimates are UTF-8 bytes divided by four')
+    print()
     tool = tool_rows(merged)
     if tool:
         total = sum(row['tokens'] for row in tool.values())
@@ -252,10 +267,12 @@ def print_report(merged):
         print()
 
     repeats = repeat_rows(merged)
-    if repeats['calls']:
-        print('Table 2: read repeats (same path, same text)')
+    if repeats['calls'] or repeats['identical_calls']:
+        print('Table 2: read repeats (same path, same text, within one transcript)')
         print(f"calls {repeats['calls']}  tokens {repeats['tokens']}"
               f"  errors {repeats['errors']}  ok {repeats['ok']}")
+        print(f"identical reads across transcripts: calls {repeats['identical_calls']}"
+              f"  tokens {repeats['identical_tokens']}")
         print()
 
     extensions = extension_rows(merged)
@@ -376,6 +393,12 @@ def self_test():
             encoding='utf-8',
         )
         merged = merge([parse_transcript(path)])
+        other = Path(directory) / 'other.jsonl'
+        other.write_text(
+            json.dumps(lines[0]) + '\n' + json.dumps(lines[1]) + '\n',
+            encoding='utf-8',
+        )
+        cross = merge([parse_transcript(path), parse_transcript(other)])
 
     body_tokens = tokens(body)
     bash_tokens = tokens(bash_text)
@@ -392,10 +415,18 @@ def self_test():
     repeats = repeat_rows(merged)
     check('repeat calls', repeats['calls'], 1)
     check('repeat tokens', repeats['tokens'], body_tokens)
+    check('repeat errors', repeats['errors'], 0)
+    check('no cross-transcript copies here', repeats['identical_calls'], 0)
 
     extensions = extension_rows(merged)
     check('extension calls', extensions['.rs']['calls'], 2)
     check('extension tokens', extensions['.rs']['tokens'], 2 * body_tokens)
+
+    cross_repeats = repeat_rows(cross)
+    check('repeats stay inside one transcript', cross_repeats['calls'], 1)
+    check('repeat tokens stay inside one transcript', cross_repeats['tokens'], body_tokens)
+    check('cross-transcript copies counted separately', cross_repeats['identical_calls'], 1)
+    check('cross-transcript tokens', cross_repeats['identical_tokens'], body_tokens)
 
     bash = bash_rows(merged)
     check('bash rows', list(bash), [('pipeline', True, False)])
