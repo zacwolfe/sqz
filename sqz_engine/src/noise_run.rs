@@ -207,9 +207,43 @@ pub fn collapse_noise_runs(text: &str, min_run: usize) -> Result<NoiseRunResult>
     })
 }
 
-/// If `line` carries several `\r`-separated redraws, return the last non-empty
-/// frame plus a count. A line with any error marker is returned untouched so a
-/// failure printed mid-redraw is not lost.
+/// Whether two strings are equal after replacing ASCII digits with '0'.
+fn digit_normalized_eq(a: &str, b: &str) -> bool {
+    let a_norm = normalize_digits(a);
+    let b_norm = normalize_digits(b);
+    a_norm == b_norm
+}
+
+fn normalize_digits(s: &str) -> String {
+    let mut result = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_digit() {
+            // Consume all consecutive digits
+            let mut digits = String::new();
+            digits.push(ch);
+            while let Some(next_ch) = chars.peek() {
+                if next_ch.is_ascii_digit() {
+                    digits.push(*next_ch);
+                    chars.next(); // consume it
+                } else {
+                    break;
+                }
+            }
+            // Replace entire sequence with single '0'
+            result.push('0');
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}
+
+/// Split the physical line on carriage returns, drop blank frames, bail out when there are fewer
+/// than MIN_FRAMES frames or any frame carries an error marker, compute the trailing run
+/// of redraw-data frames, and when that run is at least MIN_FRAMES long, emit the frames
+/// before it on their own lines followed by the final frame and a `[xN frames]` marker
+/// where N is the collapsed count; otherwise leave the line untouched.
 fn last_frame(line: &str) -> Option<String> {
     if !line.contains('\r') {
         return None;
@@ -225,8 +259,31 @@ fn last_frame(line: &str) -> Option<String> {
     if frames.iter().any(|frame| has_signal(frame)) {
         return None;
     }
-    let last = frames.last()?;
-    Some(format!("{last} [x{} frames]", frames.len()))
+
+    let mut k = 0;
+    for i in (1..=frames.len()).rev() {
+        let frame = frames[i - 1];
+        if i > 1 && digit_normalized_eq(frames[i - 1], frames[i - 2]) {
+            k += 1;
+        } else if is_noise_line(frame) || !frame.chars().any(|c| c.is_ascii_alphabetic()) {
+            k += 1;
+        } else {
+            break;
+        }
+    }
+
+    if k >= MIN_FRAMES {
+        let mut result_lines = Vec::new();
+        for i in 0..(frames.len() - k) {
+            result_lines.push(frames[i].to_string());
+        }
+        if let Some(last_frame) = frames.last() {
+            result_lines.push(format!("{} [x{} frames]", last_frame, k));
+        }
+        Some(result_lines.join("\n"))
+    } else {
+        None
+    }
 }
 
 /// Whether a line is transient progress output rather than content.
@@ -533,5 +590,84 @@ mod tests {
         let result = collapse_noise_runs(&input, 2).expect("stage runs");
         assert_eq!(result.runs_collapsed, 0, "{}", result.text);
         assert_eq!(result.text, input);
+    }
+
+    #[test]
+    fn content_frame_before_redraws_survives() {
+        let line = "Building foo\r 22% [====> ]\r 55% [======>]\r 99% [=======]";
+        let result = last_frame(line);
+        assert!(result.is_some());
+        let output = result.unwrap();
+        assert_eq!(output, "Building foo\n 99% [=======] [x3 frames]");
+    }
+
+    #[test]
+    fn short_trailing_run_keeps_the_whole_line() {
+        let line = "Building foo\r 55% [======>]\r 99% [=======]";
+        let result = last_frame(line);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn two_frame_redraw_is_left_alone() {
+        let line = "Building foo\r 99% [=>]";
+        let result = last_frame(line);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn progress_frames_before_final_content_are_left_alone() {
+        let line = " 55% [======>]\r 99% [=======]\rBuild finished";
+        let result = last_frame(line);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn digit_only_differences_collapse_in_the_trailing_run() {
+        let input = concat!(
+            "step 1\r",
+            "step 2\r",
+            "step 3\r",
+            "step 4\r"
+        );
+        let result = last_frame(input).expect("digit-differing frames collapse");
+        assert!(result.starts_with("step 1\n"));
+        assert!(result.contains("step 4 [x3 frames]"));
+        assert!(!result.contains('\r'));
+
+        let input = concat!(
+            "Building foo\r",
+            "Building bar\r",
+            "Building baz\r"
+        );
+        assert!(last_frame(input).is_none());
+
+        let input = concat!(
+            "list ready\r",
+            "step 1\r",
+            "step 2\r",
+            "step 3\r",
+            "step 4\r"
+        );
+        let result = last_frame(input).expect("digit-differing frames collapse");
+        assert!(result.starts_with("list ready\n"));
+        assert!(result.contains("step 4 [x3 frames]"));
+        assert!(!result.contains('\r'));
+
+        // Test case for different length digit groups that would have failed before the fix
+        let input = concat!(
+            "Processing file 1/20 [5%]\r",
+            "Processing file 2/20 [10%]\r",
+            "Processing file 3/20 [15%]\r",
+            "Processing file 4/20 [20%]\r",
+            "Processing file 9/20 [45%]\r",
+            "Processing file 10/20 [50%]\r",
+            "Processing file 11/20 [55%]\r",
+            "Processing file 12/20 [60%]\r"
+        );
+        let result = last_frame(input).expect("digit-differing frames collapse");
+        assert!(result.starts_with("Processing file 1/20 [5%]\n"));
+        assert!(result.contains("Processing file 12/20 [60%] [x7 frames]"));
+        assert!(!result.contains('\r'));
     }
 }
