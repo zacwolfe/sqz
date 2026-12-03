@@ -303,6 +303,17 @@ bytes, the final `100  755k  100  755k ... 28583` frame intact behind
 fixtures in the table, on a `git log --stat`, on `ls -la`, and on a 27KB test
 run, so the stage costs nothing when no progress output is present.
 
+Only a *trailing* run of redraw frames is collapsed, so any frames before that
+run are still emitted on their own lines. Frames that precede a break in the
+run are never dropped. A pair of neighbouring frames counts as part of the run
+when they differ only in ASCII digits, which lets a counter that stops
+changing anything but its numbers collapse. Any difference that is not a digit
+stops the run immediately. The comparison is pairwise from the end of the
+line, so one frame with different wording ends the run and everything before
+it is kept. Tests `digit_only_differences_collapse_in_the_trailing_run`,
+`progress_frames_before_final_content_are_left_alone`, and
+`content_frame_before_redraws_survives` pin these behaviours.
+
 ### 11 The cap shrinks arrays instead of slicing machine-readable text
 
 Fix 02's cap assumed the payload was a transcript. On a probe API response it
