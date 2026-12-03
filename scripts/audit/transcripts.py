@@ -169,12 +169,19 @@ def tool_rows(merged):
 
 def repeat_rows(merged):
     """Count read repeats within one transcript and cross-transcript copies."""
-    seen = defaultdict(set)
-    within = defaultdict(set)
+    # Track for each transcript: set of paths already read
+    transcript_paths = defaultdict(set)
+    # Track for each (transcript, path): set of body digests already read
+    transcript_path_digests = defaultdict(set)
+    # Track for each digest: set of transcripts that have read it
+    digest_transcripts = defaultdict(set)
+
     rows = {
         'calls': 0, 'tokens': 0, 'errors': 0, 'ok': 0,
         'identical_calls': 0, 'identical_tokens': 0,
+        'cross_calls': 0, 'cross_tokens': 0,
     }
+
     for call, result in resolved(merged):
         if not is_read(call):
             continue
@@ -183,18 +190,35 @@ def repeat_rows(merged):
             continue
         digest = hashlib.sha256(result['text'].encode()).hexdigest()
         transcript = result['transcript']
-        repeated = digest in within[(transcript, path)]
-        copied = digest in seen[path] and not repeated
-        within[(transcript, path)].add(digest)
-        seen[path].add(digest)
+
+        # Check if this path has been read in this transcript before (repeated)
+        repeated = path in transcript_paths[transcript]
+
+        # Check if same digest was already read at this (transcript, path) combination (identical)
+        identical = repeated and digest in transcript_path_digests[(transcript, path)]
+
+        # Check if digest has been read by a different transcript (cross)
+        cross = not repeated and digest in digest_transcripts and \
+              digest_transcripts[digest] - {transcript}
+
+        # Update indexes
+        transcript_paths[transcript].add(path)
+        transcript_path_digests[(transcript, path)].add(digest)
+        digest_transcripts[digest].add(transcript)
+
         cost = tokens(result['text'])
+
+        # Handle accounting based on classification
         if repeated:
             rows['calls'] += 1
             rows['tokens'] += cost
             rows['errors' if result['is_error'] else 'ok'] += 1
-        elif copied:
-            rows['identical_calls'] += 1
-            rows['identical_tokens'] += cost
+            if identical:
+                rows['identical_calls'] += 1
+                rows['identical_tokens'] += cost
+        elif cross:
+            rows['cross_calls'] += 1
+            rows['cross_tokens'] += cost
     return rows
 
 
@@ -267,12 +291,15 @@ def print_report(merged):
         print()
 
     repeats = repeat_rows(merged)
-    if repeats['calls'] or repeats['identical_calls']:
-        print('Table 2: read repeats (same path, same text, within one transcript)')
+    if repeats['calls'] or repeats['identical_calls'] or repeats['cross_calls']:
+        print('Table 2: read repeats (same path, same or different text, within one transcript and cross-transcript copies)')
         print(f"calls {repeats['calls']}  tokens {repeats['tokens']}"
               f"  errors {repeats['errors']}  ok {repeats['ok']}")
-        print(f"identical reads across transcripts: calls {repeats['identical_calls']}"
+        print(f"identical reads with same path and text: calls {repeats['identical_calls']}"
               f"  tokens {repeats['identical_tokens']}")
+        if repeats['cross_calls']:
+            print(f"cross-transcript copies: calls {repeats['cross_calls']}"
+                  f"  tokens {repeats['cross_tokens']}")
         print()
 
     extensions = extension_rows(merged)
@@ -416,7 +443,7 @@ def self_test():
     check('repeat calls', repeats['calls'], 1)
     check('repeat tokens', repeats['tokens'], body_tokens)
     check('repeat errors', repeats['errors'], 0)
-    check('no cross-transcript copies here', repeats['identical_calls'], 0)
+    check('identity is counted inside one transcript', repeats['identical_calls'], 1)
 
     extensions = extension_rows(merged)
     check('extension calls', extensions['.rs']['calls'], 2)
@@ -426,7 +453,8 @@ def self_test():
     check('repeats stay inside one transcript', cross_repeats['calls'], 1)
     check('repeat tokens stay inside one transcript', cross_repeats['tokens'], body_tokens)
     check('cross-transcript copies counted separately', cross_repeats['identical_calls'], 1)
-    check('cross-transcript tokens', cross_repeats['identical_tokens'], body_tokens)
+    check('cross-transcript identical tokens', cross_repeats['identical_tokens'], body_tokens)
+    check('cross-transcript cross tokens', cross_repeats['cross_tokens'], body_tokens)
 
     bash = bash_rows(merged)
     check('bash rows', list(bash), [('pipeline', True, False)])
@@ -440,6 +468,156 @@ def self_test():
     check('system events', merged['events']['system'], 1)
     check('compact boundaries', merged['events']['compact_boundary'], 1)
     check('permission modes', merged['modes']['read-only'], 1)
+
+    body1 = 'A' * 800  # long string with more than 100 chars
+    body2 = 'B' * 800  # different content
+
+    s1_lines = [
+        {'type': 'assistant', 'message': {
+            'id': 'm1',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'c1',
+                'name': 'Read',
+                'input': {'path': '/tmp/a.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'c1',
+            'content': body1,
+            'is_error': False,
+        }]}},
+        {'type': 'assistant', 'message': {
+            'id': 'm2',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'c2',
+                'name': 'Read',
+                'input': {'path': '/tmp/a.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'c2',
+            'content': body2,  # different content
+            'is_error': False,
+        }]}},
+    ]
+
+    s2_lines = [
+        {'type': 'assistant', 'message': {
+            'id': 'm3',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'c3',
+                'name': 'Read',
+                'input': {'path': '/tmp/b.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'c3',
+            'content': body1,  # same as first s1 read
+            'is_error': False,
+        }]}},
+    ]
+
+    with tempfile.TemporaryDirectory() as directory:
+        s1_path = Path(directory) / 's1.jsonl'
+        s1_path.write_text(
+            '\n'.join(json.dumps(line) for line in s1_lines) + '\n',
+            encoding='utf-8',
+        )
+        s2_path = Path(directory) / 's2.jsonl'
+        s2_path.write_text(
+            '\n'.join(json.dumps(line) for line in s2_lines) + '\n',
+            encoding='utf-8',
+        )
+        merged3 = merge([parse_transcript(s1_path), parse_transcript(s2_path)])
+
+    repeats3 = repeat_rows(merged3)
+    check('repeat is only counted inside transcript that repeated it', repeats3['calls'], 1)
+    check('repeat tokens are charged per transcript', repeats3['tokens'], tokens(body1))
+    check('repeat with different text is not an identical repeat', repeats3['identical_calls'], 0)
+    check('copy is charged as a cross-transcript copy', repeats3['cross_calls'], 1)
+    check('cross-token charging uses copied body length', repeats3['cross_tokens'], tokens(body1))
+
+    bodyB = 'B' * 800
+    bodyA = 'A' * 1200
+
+    # Transcript X reads /tmp/a.rs with bodyB
+    x_lines = [
+        {'type': 'assistant', 'message': {
+            'id': 'm1',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'u1',
+                'name': 'Read',
+                'input': {'path': '/tmp/a.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'u1',
+            'content': bodyB,
+            'is_error': False,
+        }]}}
+    ]
+
+    # Transcript Y reads /tmp/a.rs with bodyA and then bodyB
+    y_lines = [
+        {'type': 'assistant', 'message': {
+            'id': 'm2',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'u2',
+                'name': 'Read',
+                'input': {'path': '/tmp/a.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'u2',
+            'content': bodyA,
+            'is_error': False,
+        }]}},
+    {'type': 'assistant', 'message': {
+            'id': 'm3',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'u3',
+                'name': 'Read',
+                'input': {'path': '/tmp/a.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'u3',
+            'content': bodyB,
+            'is_error': False,
+        }]}}
+    ]
+
+    with tempfile.TemporaryDirectory() as directory:
+        x_path = Path(directory) / 'x.jsonl'
+        x_path.write_text(
+            '\n'.join(json.dumps(line) for line in x_lines) + '\n',
+            encoding='utf-8',
+        )
+        y_path = Path(directory) / 'y.jsonl'
+        y_path.write_text(
+            '\n'.join(json.dumps(line) for line in y_lines) + '\n',
+            encoding='utf-8',
+        )
+        merged4 = merge([parse_transcript(x_path), parse_transcript(y_path)])
+
+    repeats4 = repeat_rows(merged4)
+    check('repeat calls is 1', repeats4['calls'], 1)
+    check('repeat tokens equal the token count of bodyB exactly once', repeats4['tokens'], tokens(bodyB))
+    check('identical repeat calls is 0, because Y\'s earlier read of that path returned bodyA', repeats4['identical_calls'], 0)
+    check('cross-transcript copy calls is 0', repeats4['cross_calls'], 0)
+    check('cross-transcript copy tokens is 0', repeats4['cross_tokens'], 0)
 
     print(f'self-test ok: {len(checks)} checks')
 
