@@ -1308,6 +1308,8 @@ mod tests {
                 { "name": "get_weather", "outputSchema": { "type": "object" } }
             ]}
         });
+        // A first-page request should not be answered locally
+        assert!(state.on_client_message(r###"{"id":10,"method":"tools/list"}"###).unwrap().is_none());
         state.rewrite_tools_list(&mut first_page.clone());
 
         // Second page: list_files without outputSchema (with nextCursor)
@@ -1316,11 +1318,14 @@ mod tests {
                 { "name": "list_files" }
             ], "nextCursor": "cursor123"}
         });
+        // A cursor page must not clear the entries recorded by earlier pages
+        assert!(state.on_client_message(r###"{"id":11,"method":"tools/list","params":{"cursor":"cursor123"}}"###).unwrap().is_none());
         state.rewrite_tools_list(&mut second_page.clone());
 
         // Now get_weather should still be tracked with Has schema
-        assert_eq!(*state.tool_schema_state.get("get_weather").unwrap(), SchemaState::Has);
-        assert_eq!(*state.tool_schema_state.get("list_files").unwrap(), SchemaState::None);
+        // Page 2 must merge into page 1 rather than replace it
+        assert_eq!(*state.tool_schema_state.get("get_weather").unwrap(), SchemaState::Has, "page 2 must merge into page 1 rather than replace it");
+        assert_eq!(*state.tool_schema_state.get("list_files").unwrap(), SchemaState::None, "page 2 must merge into page 1 rather than replace it");
 
         // Test that structuredContent for get_weather is preserved (not projected)
         let mut msg = serde_json::json!({
@@ -1329,11 +1334,32 @@ mod tests {
                 "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
             }}
         });
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
         state.rewrite_tool_result(&mut msg, "get_weather");
 
-        // Etag should still be present since get_weather has a schema
-        let sc = msg.pointer("/result/structuredContent").unwrap();
-        assert_eq!(sc["etag"], "abc123");
+        // Assert the entire message is unchanged (byte-identical)
+        assert_eq!(msg, before);
+
+        // Also test list_files result which should have its etag dropped
+        let mut msg2 = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 43, "name": "Bob", "etag": "def456",
+                "description": "Another long description to exceed 100 bytes threshold for structured content path."
+            }}
+        });
+
+        // Clone the message before processing to test whole-message behaviour
+        state.rewrite_tool_result(&mut msg2, "list_files");
+
+        // The list_files result should have its etag dropped but other fields preserved
+        // We need to verify this by checking the structure of the result
+        let sc2 = msg2.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc2["id"], 43);
+        assert_eq!(sc2["name"], "Bob");
+        assert_eq!(sc2["description"], "Another long description to exceed 100 bytes threshold for structured content path.");
+        assert!(sc2.get("etag").is_none(), "etag should be dropped for list_files without outputSchema");
     }
 
     #[test]
@@ -1353,21 +1379,20 @@ mod tests {
         // After reset, no tools should be tracked
         assert_eq!(state.tool_schema_state.len(), 0);
 
-        // Now a result for get_weather should be projected (since it's not in schema state)
+        // Now a result for get_weather is left untouched because the reset dropped the schema knowledge
         let mut msg = serde_json::json!({
             "result": { "structuredContent": {
                 "id": 42, "name": "Alice", "etag": "abc123",
                 "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
             }}
         });
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
         state.rewrite_tool_result(&mut msg, "get_weather");
 
-        // Etag should be dropped since there's no schema tracking
-        let sc = msg.pointer("/result/structuredContent").unwrap();
-        assert_eq!(
-            sc["etag"], "abc123",
-            "an unknown tool must be left byte-identical: {sc}"
-        );
+        // Assert the entire message is unchanged (byte-identical)
+        assert_eq!(msg, before);
     }
 
     #[test]
@@ -1382,11 +1407,13 @@ mod tests {
                 "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
             }}
         });
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
         state.rewrite_tool_result(&mut msg, "mystery_tool");
 
-        // Etag should still be present since tool is unknown (not projected)
-        let sc = msg.pointer("/result/structuredContent").unwrap();
-        assert_eq!(sc["etag"], "abc123");
+        // Assert the entire message is unchanged (byte-identical)
+        assert_eq!(msg, before);
     }
 
     #[test]
@@ -1402,19 +1429,26 @@ mod tests {
         });
         state.rewrite_tools_list(&mut list);
 
-        // Test payload with empty arrays
+        // Extend the payload to exceed 100 bytes so it exercises the structured-content path
         let mut msg = serde_json::json!({
             "result": { "structuredContent": {
                 "etag": "abc123",
                 "items": [],
-                "nested": {"tags": [], "ok": true}
+                "nested": {"tags": [], "ok": true},
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone. This should push the serialized length over 100 bytes and exercise the structured content path."
             }}
         });
+
+        // Verify that the serialized length is greater than 100 bytes
+        let serialized = serde_json::to_string(&msg).unwrap();
+        assert!(serialized.len() > 100, "Serialized payload must exceed 100 bytes to test structured-content path");
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
         state.rewrite_tool_result(&mut msg, "get_weather");
 
-        // Etag should be preserved since get_weather has a schema
-        let sc = msg.pointer("/result/structuredContent").unwrap();
-        assert_eq!(sc["etag"], "abc123");
+        // Assert the entire structuredContent is unchanged (byte-identical)
+        assert_eq!(msg, before);
     }
 
     #[test]
