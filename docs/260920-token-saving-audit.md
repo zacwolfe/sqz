@@ -35,8 +35,10 @@ bounds: they assume every repeat returned identical bytes and that no client
 behavior limits the saving. The repeat count is now kept inside one transcript
 and cross-session identical reads are reported separately; the shares above were
 counted across the merged corpus, so they include a file read once in each of
-several sessions, and the raw transcripts are gone, so they were not recounted
-(6dffc0b, scripts/audit/transcripts.py).
+several sessions. The counting rule was corrected afterwards by 253383e, but
+the figures above were not re-measured: on 2026-12-04 the audit reported no
+transcripts, because the raw transcripts are no longer on this machine
+(6dffc0b, 253383e, scripts/audit/transcripts.py).
 
 ## The tail dominates the average
 
@@ -293,7 +295,7 @@ number, and message is still required.
 
 A progress bar is one line written many times behind `\r`, so a finished
 transfer carries every frame it ever drew. The stages before this one all key on
-stable text: run-length encoding needs byte-identical neighbours, the log
+stable text: run-length encoding needs byte-identical neighbors, the log
 template masks timestamps, the indexed-row stage needs a varying index, and the
 truncator scores a bar as content it must keep. A real `curl` progress meter is
 therefore 0% compressed at every earlier commit in this table. The stage keeps
@@ -312,23 +314,25 @@ fixtures in the table, on a `git log --stat`, on `ls -la`, and on a 27KB test
 run, so the stage costs nothing when no progress output is present.
 
 Only a *trailing* run of redraw frames is collapsed, so any frames before that
-run are still emitted on their own lines. Scanning pairwise from the end of
-the line, a frame joins the trailing run when it is recognised progress
-output, a bar, transfer status, a spinner frame, a download or progress line,
-whether or not it resembles the frame before it, or when it differs from the
-preceding frame only in ASCII digits, which lets a counter that stops
-changing anything but its numbers collapse. A frame that merely lacks ASCII
-letters is not noise and must survive. The run needs at least three frames.
-Everything before the run is emitted verbatim, and the last frame is kept
-with a count marker. The measured capture above is unaffected by this rule:
-every genuine `curl` frame carries two or more clock tokens, so consecutive
-frames never differ only in digits and the collapse still happens through the
-recognised-progress rule. Tests
+run are still emitted on their own lines. A frame joins the trailing run only
+while it satisfies the progress predicate: the line is a known noise shape (a
+bar, transfer status, dot trail, spinner frame, or progress-verb line), or
+carries a percentage readout or a clock meter, which means no comma, no run
+of two or more consecutive letters, at least three numeric tokens, and a clock
+token such as `--:--:--` or `H:MM:SS`. Comparing a frame to its predecessor no
+longer decides anything: a frame that differs only in digits no longer
+collapses on that basis alone, because a data row is not a redraw, and the old
+digit rule made rows that differed only in a number look like redraws of one
+row, so the collapse dropped the middle rows (d6896d3). A letterless frame is
+kept unless it is shaped like a meter or carries a progress marker. The run
+needs at least three frames, everything before the run is emitted verbatim,
+and the last frame is kept with a count marker. Tests
+`carriage_return_redraws_keep_the_visible_frame`,
 `digit_only_differences_collapse_in_the_trailing_run`,
 `progress_frames_before_final_content_are_left_alone`,
 `content_frame_before_redraws_survives`,
 `letterless_frames_without_progress_markers_survive`, and
-`letterless_frame_before_noise_run_survives` pin these behaviours.
+`letterless_frame_before_noise_run_survives` pin these behaviors.
 
 ### 11 The cap shrinks arrays instead of slicing machine-readable text
 
@@ -412,12 +416,12 @@ through as Claude Code produced it.
 
 Structured reads are refused outright. A path ending in `.json`, `.jsonc`,
 `.jsonl`, `.ndjson`, `.yaml`, `.yml`, `.toml`, `.ini`, `.csv`, `.tsv` or
-`.xml`, or a body `ToonEncoder::is_json` recognises, is left byte exact, because
-re-indenting or refilling a document is a change to the document rather than to
-how it is shown.
+`.xml`, or a body `ToonEncoder::is_json` recognizes, is left byte exact,
+because re-indenting or refilling a document is a change to the document
+rather than to how it is shown.
 
 Measured at `6312d8b` with a scratch `SQZ_DB_PATH`: a 200-line log whose lines
-each carry a colour prefix and reset (11,890 bytes) comes back as 10,091 bytes,
+each carry a color prefix and reset (11,890 bytes) comes back as 10,091 bytes,
 15.1% smaller, with all 201 line slots intact and no escape byte left, while
 `filePath`, `numLines`, `startLine`, `totalLines` and `type` are unchanged.
 Reads with no escapes are not touched at all: `Cargo.toml` (27 lines),
@@ -569,7 +573,7 @@ router's "safe" fallback is indeed a total bypass for non-DDL content. The
 claim that a 120-table DDL fixture (4800 tokens) returns 18282 bytes is an
 authoring-time snapshot and not reproducible from this tree.
 
-### Per-fix behaviour, not just byte counts
+### Per-fix behavior, not just byte counts
 
 | fix | command | observed |
 |---|---|---|
@@ -778,18 +782,38 @@ the host or the protocol, not another pipeline stage.
 - The identical-change fold runs on the raw payload before the stage loop, so it fires on a real multi-file diff instead of on bodies the context folder already collapsed, and the fold's own marker lines count as changed lines (17d47d2, sqz_engine/src/pipeline.rs).
 - The verifier reads every frame marker on a line and counts one as a declared
   omission only when it ends the line, with nothing but trailing whitespace
-  after the closing bracket and real content before it, and still only when it
-  names at least two frames, so a marker sitting mid-sentence no longer
-  licenses a silent loss and a carriage-return redraw declared as
-  `[xN frames]` no longer fails the content checks and falls back to its input
-  (61e6ded, sqz_engine/src/verifier.rs). Tests
+  after the closing bracket, names at least two frames, has real content
+  before it, and the line it came from actually carried a carriage return, so
+  a marker sitting mid-sentence no longer licenses a silent loss and a
+  hand-written `[xN frames]` with no `\r` in the source no longer licenses one
+  either (61e6ded, d6896d3, sqz_engine/src/verifier.rs). `frame_content` is a
+  hard check rather than an advisory one: it requires the retained final
+  frame's content to survive and rejects a payload whose dropped frame was not
+  progress output. Tests
   `mid_line_frame_marker_is_not_a_declared_omission` and
   `line_ending_frame_marker_is_a_declared_omission` pin the position rule,
+  `frame_marker_without_a_carriage_return_source_is_not_declared` the
+  carriage-return rule, and
+  `frame_content_accepts_real_progress_redraws` with
+  `frame_content_rejects_a_dropped_content_frame` the frame-content check,
   alongside `verify_accepts_declared_carriage_return_frame_collapse`.
 - Claude Code hook matchers follow the hooks reference: a plain matcher is an exact string or a `|`/`,` list compared exactly, anything else is an unanchored case-sensitive regex, and an invalid pattern falls back to a literal compare, so `Edit` no longer matches `NotebookEdit` or `bash|READ` match `read` (8454796, sqz_engine/src/tool_hooks.rs).
 - Per-project savings are read as a signed value and clamped at zero, because a row whose compressed size exceeded the original makes a project total legitimately negative, and a listing failure is now reported instead of printing nothing (2329689, sqz_engine/src/session_store.rs, sqz/src/main.rs).
 - `command_for_hash()` compares the hash against a half-open range instead of a prefix `LIKE`, so the lookup searches the content hash index rather than scanning the log, and an uppercase prefix is folded to lowercase first (835a38c, sqz_engine/src/session_store.rs).
 - `group_key()` strips one enclosing parenthesis level and trailing background markers before parsing, so a subshell or a backgrounded command groups under the command that emitted the output (c00220f, sqz_engine/src/shell_scan.rs).
+- The trailing-run collapse decides by a shape predicate instead of a
+  digit-only difference from the previous frame, so rows that differ only in
+  a number survive, and the verifier only honors a frame marker when the
+  source line actually carried a carriage return (d6896d3,
+  sqz_engine/src/noise_run.rs, sqz_engine/src/verifier.rs).
+- The identical-row fold refuses rows that carry a comma or tab anywhere, or a
+  semicolon that is not merely line-terminating, because those mark delimited
+  record fields that a whitespace-token comparison cannot see (e234b6f,
+  sqz_engine/src/rle_compressor.rs).
+- The corpus gate drops every inherited `SQZ_*` variable except the binary
+  path before running, so an operator's environment cannot change what the
+  fixtures compress to, and it runs each fixture through `sqz` and fails
+  unless the output matches `expected.tsv` (51910d6, scripts/audit/corpus.sh).
 
 ## Untapped opportunities (261129 survey)
 
