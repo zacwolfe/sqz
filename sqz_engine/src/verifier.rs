@@ -47,7 +47,7 @@ impl Verifier {
         // is present, the content checks are scoped to the lines that must
         // survive no matter what (`carries_signal`); when it is absent,
         // everything the input contained is still required.
-        let declared_omission = declares_omission(compressed);
+        let declared_omission = declares_omission(original, compressed);
         // Declared template blocks are an invertible encoding: the block names
         // its row count, prints the row template once with `%` per variable
         // field, and lists each row's values in field order. Expanding them
@@ -297,6 +297,46 @@ impl Verifier {
             }
         }
 
+        // Check 8: Frame content — every frame a carriage-return collapse
+        // dropped has to be progress display, never a content row.
+        //
+        // The collapse keeps the frames ahead of the trailing run plus the
+        // final frame; everything in between is gone for good. That is only
+        // safe when the dropped frames are redraws (`is_progress_frame`). A
+        // row carrying real content has to stop the walk, so a content row
+        // among the dropped frames means the marker is lying about what it
+        // removed. Non-advisory: a bad marker must send the caller back to
+        // lossless rather than ship.
+        let cr_lines: Vec<&str> = original
+            .lines()
+            .filter(|line| line.contains('\r'))
+            .collect();
+        if !cr_lines.is_empty() && carries_frame_marker(compressed) {
+            let mut dropped: Vec<&str> = Vec::new();
+            for line in &cr_lines {
+                for frame in line.split('\r').map(|frame| frame.trim_end()) {
+                    if frame.trim().is_empty() || compressed.contains(frame) {
+                        continue;
+                    }
+                    if !crate::noise_run::is_progress_frame(frame) {
+                        dropped.push(frame);
+                    }
+                }
+            }
+            if dropped.is_empty() {
+                passed.push("frame_content".to_string());
+            } else {
+                failed.push((
+                    "frame_content".to_string(),
+                    format!(
+                        "{} dropped frame(s) were not progress output; first: {:?}",
+                        dropped.len(),
+                        dropped.first(),
+                    ),
+                ));
+            }
+        }
+
         // Compute confidence: ratio of passed checks to total checks. This is
         // diagnostic only — it says how much of the invariant set survived, not
         // whether the output is safe to show.
@@ -400,10 +440,15 @@ impl Verifier {
 ///
 /// Requires the bracket/paren form rather than a bare word, so a compiler
 /// message that happens to contain "truncated" cannot license a silent loss.
-fn declares_omission(compressed: &str) -> bool {
+///
+/// A `[xN frames]` marker is held to a stricter standard than the word markers:
+/// it is the residue of a carriage-return collapse, so it only accounts for
+/// dropped content when the input really had a redraw capture behind it. See
+/// `marker_residue_is_cr_line`.
+fn declares_omission(original: &str, compressed: &str) -> bool {
     for line in compressed.lines() {
         let trimmed = line.trim();
-        if has_frame_marker(trimmed) {
+        if has_frame_marker(trimmed) && marker_residue_is_cr_line(original, trimmed) {
             return true;
         }
         let lower = trimmed.to_lowercase();
@@ -455,6 +500,28 @@ fn has_frame_marker(text: &str) -> bool {
         from = start + 2;
     }
     false
+}
+
+/// Whether any line of `text` carries a frame collapse marker.
+fn carries_frame_marker(text: &str) -> bool {
+    text.lines().any(|line| has_frame_marker(line.trim()))
+}
+
+/// Whether the text preceding a frame marker on `marker_line` came from an
+/// original line that carried carriage returns.
+///
+/// The marker names the frames the collapse removed, and frames only exist
+/// behind a carriage return. A marker sitting on a line whose source had no
+/// carriage return accounts for nothing, so it must not license the loss.
+fn marker_residue_is_cr_line(original: &str, marker_line: &str) -> bool {
+    let Some(index) = marker_line.find("[x") else {
+        return false;
+    };
+    let residue = marker_line[..index].trim();
+    original
+        .lines()
+        .filter(|line| line.contains('\r'))
+        .any(|line| residue.is_empty() || line.contains(residue))
 }
 
 /// Whether `line` carries diagnostic signal a formatter must not drop.
@@ -1324,7 +1391,7 @@ mod tests {
             "collapse must emit a frame marker: {collapsed:?}"
         );
         assert!(
-            declares_omission(&collapsed),
+            declares_omission(&original, &collapsed),
             "frame marker must declare an omission: {collapsed:?}"
         );
         let result = Verifier::verify(&original, &collapsed);
@@ -1349,19 +1416,63 @@ mod tests {
 
     #[test]
     fn mid_line_frame_marker_is_not_a_declared_omission() {
+        let original = "downloaded report\nverified checksum\n";
         let compressed = "downloaded report [x3 frames] and verified checksum";
         assert!(
-            !declares_omission(compressed),
+            !declares_omission(original, compressed),
             "a mid-line frame marker must not declare an omission: {compressed:?}"
         );
     }
 
     #[test]
     fn line_ending_frame_marker_is_a_declared_omission() {
-        let compressed = "downloaded report and verified checksum [x3 frames]   ";
+        let original = "downloaded report\rverified checksum\r";
+        let compressed = "verified checksum [x3 frames]   ";
         assert!(
-            declares_omission(compressed),
+            declares_omission(original, compressed),
             "a line-ending frame marker must declare an omission: {compressed:?}"
+        );
+    }
+
+    #[test]
+    fn frame_marker_without_a_carriage_return_source_is_not_declared() {
+        let original = "downloaded report and verified checksum\n";
+        let compressed = "downloaded report and verified checksum [x3 frames]\n";
+        assert!(
+            !declares_omission(original, compressed),
+            "a frame marker with no carriage-return source must not declare an omission: {compressed:?}"
+        );
+    }
+
+    #[test]
+    fn frame_content_rejects_a_dropped_content_frame() {
+        let original = "step one\rstep two\rstep three\r";
+        let compressed = "step three [x3 frames]";
+        let result = Verifier::verify(original, compressed);
+        assert!(
+            result
+                .checks_failed
+                .iter()
+                .any(|(k, m)| k == "frame_content" && m.starts_with("2 ")),
+            "a non-progress dropped frame must fail frame_content: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            result.fallback_triggered,
+            "frame_content is not advisory: {:?}",
+            result.checks_failed
+        );
+    }
+
+    #[test]
+    fn frame_content_accepts_real_progress_redraws() {
+        let original = "fetch 30%\rfetch 60%\rfetch 90%\r";
+        let compressed = "fetch 90% [x3 frames]";
+        let result = Verifier::verify(original, compressed);
+        assert!(
+            result.checks_passed.iter().any(|k| k == "frame_content"),
+            "progress redraws must pass frame_content: {:?}",
+            result.checks_failed
         );
     }
 }

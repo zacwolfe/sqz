@@ -3,7 +3,7 @@
 //! Builds, package installs, transfers, and long test runs redraw a single
 //! row or repeat one transient status line. Those lines carry no durable
 //! content, but every other stage keys on stable text: run-length encoding
-//! needs byte-identical neighbours, `log_template` masks timestamps,
+//! needs byte-identical neighbors, `log_template` masks timestamps,
 //! `collapse_indexed_rows` needs a varying index, and the entropy truncator
 //! scores them as content it must keep. So progress output survives verbatim
 //! and costs tokens on every command an agent runs.
@@ -57,6 +57,11 @@ const MIN_BAR_FILL: usize = 4;
 
 /// Minimum length of a dot/dash trail (`......`) to count as progress.
 const MIN_DOT_TRAIL: usize = 6;
+
+/// Minimum number of numeric tokens a line needs to count as a clock meter.
+/// A real meter carries counters, rates, and elapsed time; a prose row that
+/// happens to hold one number does not.
+const MIN_CLOCK_METER_FIELDS: usize = 3;
 
 /// Words that mean "this line is not the result, it is the wait". Deliberately
 /// excludes verbs that carry a durable noun (`Compiling foo v1.2.3` names a
@@ -207,43 +212,17 @@ pub fn collapse_noise_runs(text: &str, min_run: usize) -> Result<NoiseRunResult>
     })
 }
 
-/// Whether two strings are equal after replacing ASCII digits with '0'.
-fn digit_normalized_eq(a: &str, b: &str) -> bool {
-    let a_norm = normalize_digits(a);
-    let b_norm = normalize_digits(b);
-    a_norm == b_norm
-}
-
-fn normalize_digits(s: &str) -> String {
-    let mut result = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch.is_ascii_digit() {
-            // Consume all consecutive digits
-            let mut digits = String::new();
-            digits.push(ch);
-            while let Some(next_ch) = chars.peek() {
-                if next_ch.is_ascii_digit() {
-                    digits.push(*next_ch);
-                    chars.next(); // consume it
-                } else {
-                    break;
-                }
-            }
-            // Replace entire sequence with single '0'
-            result.push('0');
-        } else {
-            result.push(ch);
-        }
-    }
-    result
-}
-
 /// Split the physical line on carriage returns, drop blank frames, bail out when there are fewer
 /// than MIN_FRAMES frames or any frame carries an error marker, compute the trailing run
-/// of redraw-data frames, and when that run is at least MIN_FRAMES long, emit the frames
+/// of progress frames, and when that run is at least MIN_FRAMES long, emit the frames
 /// before it on their own lines followed by the final frame and a `[xN frames]` marker
 /// where N is the collapsed count; otherwise leave the line untouched.
+///
+/// A frame joins the trailing run only while it is adjacent to the frames
+/// already counted and `is_progress_frame` holds for it, so the run is a
+/// contiguous tail of progress frames and stops at the first frame that is
+/// not progress output. Two frames differing only in their digits are no
+/// longer enough on their own: a content row ends the run.
 fn last_frame(line: &str) -> Option<String> {
     if !line.contains('\r') {
         return None;
@@ -263,9 +242,7 @@ fn last_frame(line: &str) -> Option<String> {
     let mut k = 0;
     for i in (1..=frames.len()).rev() {
         let frame = frames[i - 1];
-        if i > 1 && digit_normalized_eq(frames[i - 1], frames[i - 2]) {
-            k += 1;
-        } else if is_noise_line(frame) {
+        if is_progress_frame(frame) {
             k += 1;
         } else {
             break;
@@ -296,6 +273,12 @@ fn is_noise_line(line: &str) -> bool {
         || has_dot_trail(line)
         || starts_with_spinner(line)
         || starts_with_progress_verb(line)
+}
+
+/// Whether a frame is progress display rather than content: a known noise
+/// shape, a percentage readout, or a clock meter.
+pub(crate) fn is_progress_frame(line: &str) -> bool {
+    is_noise_line(line) || has_percentage(line) || has_clock_meter(line)
 }
 
 /// True when the line carries an error/warning marker that must survive.
@@ -349,6 +332,62 @@ fn has_percentage(line: &str) -> bool {
         .iter()
         .enumerate()
         .any(|(index, byte)| *byte == b'%' && index > 0 && bytes[index - 1].is_ascii_digit())
+}
+
+/// A clock meter: a terminal status row carrying a clock and enough numeric
+/// fields to be a meter rather than a stray number. Comma-separated rows are
+/// data, and a row holding two letters in a row is prose, so neither is a
+/// meter.
+fn has_clock_meter(line: &str) -> bool {
+    if line.contains(',') {
+        return false;
+    }
+    let mut letters = 0usize;
+    for byte in line.as_bytes() {
+        if byte.is_ascii_alphabetic() {
+            letters += 1;
+            if letters >= 2 {
+                return false;
+            }
+        } else {
+            letters = 0;
+        }
+    }
+    count_numeric_tokens(line) >= MIN_CLOCK_METER_FIELDS && has_clock_token(line)
+}
+
+/// Count maximal runs of ASCII digits.
+fn count_numeric_tokens(line: &str) -> usize {
+    let mut tokens = 0usize;
+    let mut in_run = false;
+    for byte in line.as_bytes() {
+        if byte.is_ascii_digit() {
+            if !in_run {
+                tokens += 1;
+                in_run = true;
+            }
+        } else {
+            in_run = false;
+        }
+    }
+    tokens
+}
+
+/// Whether the line carries a clock: `--:--:--` or an `H:MM:SS`-shaped token
+/// with at least two colons.
+fn has_clock_token(line: &str) -> bool {
+    if line.contains("--:--:--") {
+        return true;
+    }
+    line.split_whitespace().any(|token| is_clock_shaped(token))
+}
+
+fn is_clock_shaped(token: &str) -> bool {
+    let fields: Vec<&str> = token.split(':').collect();
+    fields.len() >= 3
+        && fields.iter().all(|field| {
+            !field.is_empty() && field.len() <= 2 && field.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// A transfer status line: curl/wget/scp print byte counts with a clock.
@@ -527,15 +566,13 @@ mod tests {
             input.push_str("unrelated output line\n");
         }
         let result = collapse_noise_runs(&input, 4).expect("stage runs");
-        let first_frame = format!(" 25  1234   25   308    0    0   1234      {} --:--:--", 0);
         assert_eq!(result.frames_collapsed, 1);
-        assert!(result.text.starts_with(&first_frame), "{}", result.text);
         assert!(
             result.text.contains("100  1234  100  1234"),
             "{}",
             result.text
         );
-        assert!(result.text.contains("[x5 frames]"), "{}", result.text);
+        assert!(result.text.contains("[x6 frames]"), "{}", result.text);
         assert!(!result.text.contains('\r'));
     }
 
@@ -626,23 +663,11 @@ mod tests {
 
     #[test]
     fn digit_only_differences_collapse_in_the_trailing_run() {
-        let input = concat!(
-            "step 1\r",
-            "step 2\r",
-            "step 3\r",
-            "step 4\r"
-        );
-        let result = last_frame(input).expect("digit-differing frames collapse");
-        assert!(result.starts_with("step 1\n"));
-        assert!(result.contains("step 4 [x3 frames]"));
-        assert!(!result.contains('\r'));
-
-        let input = concat!(
-            "Building foo\r",
-            "Building bar\r",
-            "Building baz\r"
-        );
-        assert!(last_frame(input).is_none());
+        // Digit-only differences are no longer enough on their own: a frame
+        // joins the trailing run only when it is progress output, so prose
+        // rows separated by carriage returns survive untouched.
+        let input = concat!("step 1\r", "step 2\r", "step 3\r");
+        assert!(last_frame(input).is_none(), "{}", input);
 
         let input = concat!(
             "list ready\r",
@@ -651,12 +676,18 @@ mod tests {
             "step 3\r",
             "step 4\r"
         );
-        let result = last_frame(input).expect("digit-differing frames collapse");
-        assert!(result.starts_with("list ready\n"));
-        assert!(result.contains("step 4 [x3 frames]"));
-        assert!(!result.contains('\r'));
+        assert!(last_frame(input).is_none(), "{}", input);
 
-        // Test case for different length digit groups that would have failed before the fix
+        let input = concat!(
+            "Building foo\r",
+            "Building bar\r",
+            "Building baz\r"
+        );
+        assert!(last_frame(input).is_none(), "{}", input);
+
+        // A percentage readout is progress output, so the redraw still
+        // collapses, and now every frame of the run is counted rather than
+        // stopping one short of the first frame.
         let input = concat!(
             "Processing file 1/20 [5%]\r",
             "Processing file 2/20 [10%]\r",
@@ -667,9 +698,8 @@ mod tests {
             "Processing file 11/20 [55%]\r",
             "Processing file 12/20 [60%]\r"
         );
-        let result = last_frame(input).expect("digit-differing frames collapse");
-        assert!(result.starts_with("Processing file 1/20 [5%]\n"));
-        assert!(result.contains("Processing file 12/20 [60%] [x7 frames]"));
+        let result = last_frame(input).expect("percentage redraws collapse");
+        assert_eq!(result, "Processing file 12/20 [60%] [x8 frames]");
         assert!(!result.contains('\r'));
     }
 
