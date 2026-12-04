@@ -265,7 +265,7 @@ fn last_frame(line: &str) -> Option<String> {
         let frame = frames[i - 1];
         if i > 1 && digit_normalized_eq(frames[i - 1], frames[i - 2]) {
             k += 1;
-        } else if is_noise_line(frame) || !frame.chars().any(|c| c.is_ascii_alphabetic()) {
+        } else if is_noise_line(frame) {
             k += 1;
         } else {
             break;
@@ -527,13 +527,15 @@ mod tests {
             input.push_str("unrelated output line\n");
         }
         let result = collapse_noise_runs(&input, 4).expect("stage runs");
+        let first_frame = format!(" 25  1234   25   308    0    0   1234      {} --:--:--", 0);
         assert_eq!(result.frames_collapsed, 1);
+        assert!(result.text.starts_with(&first_frame), "{}", result.text);
         assert!(
             result.text.contains("100  1234  100  1234"),
             "{}",
             result.text
         );
-        assert!(result.text.contains("[x6 frames]"), "{}", result.text);
+        assert!(result.text.contains("[x5 frames]"), "{}", result.text);
         assert!(!result.text.contains('\r'));
     }
 
@@ -669,5 +671,28 @@ mod tests {
         assert!(result.starts_with("Processing file 1/20 [5%]\n"));
         assert!(result.contains("Processing file 12/20 [60%] [x7 frames]"));
         assert!(!result.contains('\r'));
+    }
+
+    #[test]
+    fn letterless_frames_without_progress_markers_survive() {
+        let input = "альфа\rбета\rгамма";
+        let result = collapse_noise_runs(input, 2).expect("stage runs");
+        assert!(
+            !result.text.contains("frames]"),
+            "no frame marker: {}",
+            result.text
+        );
+        assert!(result.text.contains("альфа"), "{}", result.text);
+        assert!(result.text.contains("бета"), "{}", result.text);
+        assert!(result.text.contains("гамма"), "{}", result.text);
+    }
+
+    #[test]
+    fn letterless_frame_before_noise_run_survives() {
+        let input = "окно\r25% [####      ]\r50% [######    ]\r75% [########  ]";
+        let result = collapse_noise_runs(input, 2).expect("stage runs");
+        assert!(result.text.contains("окно"), "{}", result.text);
+        assert!(result.text.contains("[x3 frames]"), "{}", result.text);
+        assert!(!result.text.contains('\r'), "{}", result.text);
     }
 }

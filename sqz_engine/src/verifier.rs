@@ -445,7 +445,10 @@ fn has_frame_marker(text: &str) -> bool {
         if digits > 0 && rest[digits..].starts_with(" frames]") {
             if let Ok(frames) = rest[..digits].parse::<usize>() {
                 if frames >= 2 {
-                    return true;
+                    let after = &rest[digits + " frames]".len()..];
+                    if after.trim().is_empty() && !text[..start].trim().is_empty() {
+                        return true;
+                    }
                 }
             }
         }
@@ -1341,6 +1344,24 @@ mod tests {
         assert!(
             !result.fallback_triggered,
             "declared collapse must not fall back"
+        );
+    }
+
+    #[test]
+    fn mid_line_frame_marker_is_not_a_declared_omission() {
+        let compressed = "downloaded report [x3 frames] and verified checksum";
+        assert!(
+            !declares_omission(compressed),
+            "a mid-line frame marker must not declare an omission: {compressed:?}"
+        );
+    }
+
+    #[test]
+    fn line_ending_frame_marker_is_a_declared_omission() {
+        let compressed = "downloaded report and verified checksum [x3 frames]   ";
+        assert!(
+            declares_omission(compressed),
+            "a line-ending frame marker must declare an omission: {compressed:?}"
         );
     }
 }
