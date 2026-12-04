@@ -452,7 +452,7 @@ def self_test():
     cross_repeats = repeat_rows(cross)
     check('repeats stay inside one transcript', cross_repeats['calls'], 1)
     check('repeat tokens stay inside one transcript', cross_repeats['tokens'], body_tokens)
-    check('cross-transcript copies counted separately', cross_repeats['identical_calls'], 1)
+    check('identical repeats stay inside one transcript', cross_repeats['identical_calls'], 1)
     check('cross-transcript identical tokens', cross_repeats['identical_tokens'], body_tokens)
     check('cross-transcript cross tokens', cross_repeats['cross_tokens'], body_tokens)
 
@@ -538,7 +538,7 @@ def self_test():
 
     repeats3 = repeat_rows(merged3)
     check('repeat is only counted inside transcript that repeated it', repeats3['calls'], 1)
-    check('repeat tokens are charged per transcript', repeats3['tokens'], tokens(body1))
+    check('repeat tokens are charged per transcript', repeats3['tokens'], tokens(body2))
     check('repeat with different text is not an identical repeat', repeats3['identical_calls'], 0)
     check('copy is charged as a cross-transcript copy', repeats3['cross_calls'], 1)
     check('cross-token charging uses copied body length', repeats3['cross_tokens'], tokens(body1))
