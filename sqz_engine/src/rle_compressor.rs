@@ -387,8 +387,25 @@ fn split_trailing_digits(token: &str) -> (&str, &str) {
     (&token[..token.len() - digits.len()], digits)
 }
 
+/// Whether `row` is a delimited record, which folding would corrupt by merging
+/// its fields: a comma or tab marks a field boundary, and a semicolon marks one
+/// too unless it merely terminates the line.
+fn is_delimited_record(row: &str) -> bool {
+    let trimmed = row.trim_end();
+    if trimmed.contains(',') || trimmed.contains('\t') {
+        return true;
+    }
+    match trimmed.strip_suffix(';') {
+        Some(without_trailing) => without_trailing.contains(';'),
+        None => trimmed.contains(';'),
+    }
+}
+
 /// Whether two rows differ only in an index or name field.
 fn compatible_rows(a: &str, b: &str) -> bool {
+    if is_delimited_record(a) || is_delimited_record(b) {
+        return false;
+    }
     let left: Vec<&str> = a.split_whitespace().collect();
     let right: Vec<&str> = b.split_whitespace().collect();
     if left.len() != right.len() || left.is_empty() {
@@ -1069,6 +1086,76 @@ node_3 has kappa lambda mu
         assert_eq!(result.rows_collapsed, 38);
         assert!(result.text.contains("ALTER TABLE t_0 ADD COLUMN col_0 TEXT;"));
         assert!(result.text.contains("ALTER TABLE t_39 ADD COLUMN col_39 TEXT;"));
+    }
+
+    #[test]
+    fn delimited_csv_rows_never_fold() {
+        let input = "\
+alpha,1,widget
+alpha,2,widget
+alpha,3,widget
+alpha,4,widget
+";
+        let result = collapse_indexed_rows(input, 3).unwrap();
+        assert_eq!(result.runs_collapsed, 0, "folded: {}", result.text);
+        for row in [
+            "alpha,1,widget",
+            "alpha,2,widget",
+            "alpha,3,widget",
+            "alpha,4,widget",
+        ] {
+            assert!(result.text.contains(row), "lost {row}: {}", result.text);
+        }
+    }
+
+    #[test]
+    fn delimited_tab_rows_never_fold() {
+        let input = "\
+alpha\t1\twidget
+alpha\t2\twidget
+alpha\t3\twidget
+alpha\t4\twidget
+";
+        let result = collapse_indexed_rows(input, 3).unwrap();
+        assert_eq!(result.runs_collapsed, 0, "folded: {}", result.text);
+        for field in 1..=4 {
+            let row = format!("alpha\t{field}\twidget");
+            assert!(result.text.contains(&row), "lost {row}: {}", result.text);
+        }
+    }
+
+    #[test]
+    fn mid_line_semicolon_rows_never_fold() {
+        let input = "\
+SELECT a; FROM t_0
+SELECT a; FROM t_1
+SELECT a; FROM t_2
+SELECT a; FROM t_3
+";
+        let result = collapse_indexed_rows(input, 3).unwrap();
+        assert_eq!(result.runs_collapsed, 0, "folded: {}", result.text);
+        for index in 0..4 {
+            let row = format!("SELECT a; FROM t_{index}");
+            assert!(result.text.contains(&row), "lost {row}: {}", result.text);
+        }
+    }
+
+    #[test]
+    fn sql_statements_ending_in_semicolons_still_fold() {
+        let input: String = (0..6)
+            .map(|n| format!("SELECT count FROM t_{n};\n"))
+            .collect();
+        let result = collapse_indexed_rows(&input, 3).unwrap();
+        assert_eq!(result.runs_collapsed, 1, "output: {}", result.text);
+        for row in ["SELECT count FROM t_0;", "SELECT count FROM t_5;"] {
+            assert!(result.text.contains(row), "lost {row}: {}", result.text);
+        }
+        assert!(
+            result.text.contains("[×4 rows omitted"),
+            "inner rows collapse: {}",
+            result.text
+        );
+        assert!(!result.text.contains("t_3;"), "middle rows are omitted");
     }
 
     #[test]
