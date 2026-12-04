@@ -619,6 +619,71 @@ def self_test():
     check('cross-transcript copy calls is 0', repeats4['cross_calls'], 0)
     check('cross-transcript copy tokens is 0', repeats4['cross_tokens'], 0)
 
+    # Transcript Z reads /tmp/abc.rs with bodyA, then bodyB, then bodyA again
+    z_lines = [
+        {'type': 'assistant', 'message': {
+            'id': 'm1',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'z1',
+                'name': 'Read',
+                'input': {'path': '/tmp/abc.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'z1',
+            'content': bodyA,
+            'is_error': False,
+        }]}}
+    ]
+    z_lines += [
+        {'type': 'assistant', 'message': {
+            'id': 'm2',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'z2',
+                'name': 'Read',
+                'input': {'path': '/tmp/abc.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'z2',
+            'content': bodyB,
+            'is_error': False,
+        }]}}
+    ]
+    z_lines += [
+        {'type': 'assistant', 'message': {
+            'id': 'm3',
+            'content': [{
+                'type': 'tool_use',
+                'id': 'z3',
+                'name': 'Read',
+                'input': {'path': '/tmp/abc.rs'},
+            }],
+        }},
+        {'type': 'user', 'message': {'content': [{
+            'type': 'tool_result',
+            'tool_use_id': 'z3',
+            'content': bodyA,
+            'is_error': False,
+        }]}}
+    ]
+
+    with tempfile.TemporaryDirectory() as directory:
+        z_path = Path(directory) / 'z.jsonl'
+        z_path.write_text(
+            '\n'.join(json.dumps(line) for line in z_lines) + '\n',
+            encoding='utf-8',
+        )
+        merged5 = merge([parse_transcript(z_path)])
+
+    repeats5 = repeat_rows(merged5)
+    check('an intervening different read does not end the repeat run', repeats5['calls'], 2)
+    check('a byte-for-byte repeat of an earlier read in the same transcript is identical', repeats5['identical_calls'], 1)
+
     print(f'self-test ok: {len(checks)} checks')
 
 
