@@ -247,8 +247,16 @@ rows with the same token count that differ in one token, or in two tokens that
 share a non-digit prefix and both end in digits (`t_7` next to `col_7`). First
 and last row stay verbatim, the marker names the count and the field that varied,
 and a run breaks on any signal word, on two tokens carrying `/`, `=`, or `|`, on
-fewer than three distinct values, and on any buffer containing a diff header.
-All of those are reasons a run of rows is not the noise it looks like.
+fewer than three distinct values, on any buffer containing a diff header, and
+on any row that is a delimited record. All of those are reasons a run of rows
+is not the noise it looks like. A row containing a comma or a tab anywhere,
+or a semicolon that is not its last non-space character, is treated as
+delimited and never joins a run: rows of a CSV, TSV, or SQL listing used to
+fold into one row with a varying-index marker, silently destroying the data.
+Tests `delimited_csv_rows_never_fold`, `delimited_tab_rows_never_fold`, and
+`mid_line_semicolon_rows_never_fold` pin that guard, and
+`sql_statements_ending_in_semicolons_still_fold` proves that a statement whose
+only semicolon is its last non-space character still folds.
 
 ### 07 Identity-bearing rows outrank byte-entropy filler
 
@@ -304,15 +312,23 @@ fixtures in the table, on a `git log --stat`, on `ls -la`, and on a 27KB test
 run, so the stage costs nothing when no progress output is present.
 
 Only a *trailing* run of redraw frames is collapsed, so any frames before that
-run are still emitted on their own lines. Frames that precede a break in the
-run are never dropped. A pair of neighbouring frames counts as part of the run
-when they differ only in ASCII digits, which lets a counter that stops
-changing anything but its numbers collapse. Any difference that is not a digit
-stops the run immediately. The comparison is pairwise from the end of the
-line, so one frame with different wording ends the run and everything before
-it is kept. Tests `digit_only_differences_collapse_in_the_trailing_run`,
-`progress_frames_before_final_content_are_left_alone`, and
-`content_frame_before_redraws_survives` pin these behaviours.
+run are still emitted on their own lines. Scanning pairwise from the end of
+the line, a frame joins the trailing run when it is recognised progress
+output, a bar, transfer status, a spinner frame, a download or progress line,
+whether or not it resembles the frame before it, or when it differs from the
+preceding frame only in ASCII digits, which lets a counter that stops
+changing anything but its numbers collapse. A frame that merely lacks ASCII
+letters is not noise and must survive. The run needs at least three frames.
+Everything before the run is emitted verbatim, and the last frame is kept
+with a count marker. The measured capture above is unaffected by this rule:
+every genuine `curl` frame carries two or more clock tokens, so consecutive
+frames never differ only in digits and the collapse still happens through the
+recognised-progress rule. Tests
+`digit_only_differences_collapse_in_the_trailing_run`,
+`progress_frames_before_final_content_are_left_alone`,
+`content_frame_before_redraws_survives`,
+`letterless_frames_without_progress_markers_survive`, and
+`letterless_frame_before_noise_run_survives` pin these behaviours.
 
 ### 11 The cap shrinks arrays instead of slicing machine-readable text
 
@@ -760,7 +776,16 @@ the host or the protocol, not another pipeline stage.
 - `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its context overhead section, as bytes and as an estimated token count, and names how many projects carry it (0dba560, 9300504, sqz/src/doctor.rs). The figure is the size of the largest block it found, not a sum across projects.
 - `looks_like_git_diff` accepts `diff --cc` and `diff --combined` headers and treats `@@@ -` as a hunk marker once a `---`/`+++` pair has been seen, while still refusing prose that quotes a single hunk header (082c714, sqz_engine/src/pipeline.rs).
 - The identical-change fold runs on the raw payload before the stage loop, so it fires on a real multi-file diff instead of on bodies the context folder already collapsed, and the fold's own marker lines count as changed lines (17d47d2, sqz_engine/src/pipeline.rs).
-- The verifier reads every frame marker on a line and accepts one only when it covers at least two frames, so a carriage-return redraw declared as `[xN frames]` no longer fails the content checks and falls back to its input (61e6ded, sqz_engine/src/verifier.rs).
+- The verifier reads every frame marker on a line and counts one as a declared
+  omission only when it ends the line, with nothing but trailing whitespace
+  after the closing bracket and real content before it, and still only when it
+  names at least two frames, so a marker sitting mid-sentence no longer
+  licenses a silent loss and a carriage-return redraw declared as
+  `[xN frames]` no longer fails the content checks and falls back to its input
+  (61e6ded, sqz_engine/src/verifier.rs). Tests
+  `mid_line_frame_marker_is_not_a_declared_omission` and
+  `line_ending_frame_marker_is_a_declared_omission` pin the position rule,
+  alongside `verify_accepts_declared_carriage_return_frame_collapse`.
 - Claude Code hook matchers follow the hooks reference: a plain matcher is an exact string or a `|`/`,` list compared exactly, anything else is an unanchored case-sensitive regex, and an invalid pattern falls back to a literal compare, so `Edit` no longer matches `NotebookEdit` or `bash|READ` match `read` (8454796, sqz_engine/src/tool_hooks.rs).
 - Per-project savings are read as a signed value and clamped at zero, because a row whose compressed size exceeded the original makes a project total legitimately negative, and a listing failure is now reported instead of printing nothing (2329689, sqz_engine/src/session_store.rs, sqz/src/main.rs).
 - `command_for_hash()` compares the hash against a half-open range instead of a prefix `LIKE`, so the lookup searches the content hash index rather than scanning the log, and an uppercase prefix is folded to lowercase first (835a38c, sqz_engine/src/session_store.rs).
