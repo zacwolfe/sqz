@@ -3854,6 +3854,30 @@ fn default_vizit_db_path() -> std::path::PathBuf {
 
 // ── Hook command ──────────────────────────────────────────────────────────
 
+/// The `session_id` a hook payload names, if it carries a parseable one.
+fn precompact_session_id(input: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()?
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// Drop the read-dedup rows a PreCompact payload describes. A payload
+/// naming a session clears only that conversation's rows; one without a
+/// parseable session clears every row, because a stub left behind for a
+/// conversation the host no longer describes would send the model back
+/// for text it can no longer hold. A store error is logged, never fatal:
+/// the host must proceed with compaction.
+fn clear_read_seen_for_precompact(store: &sqz_engine::SessionStore, input: &str) {
+    match store.clear_read_seen(precompact_session_id(input).as_deref()) {
+        Ok(()) => {}
+        Err(e) => eprintln!("[sqz] precompact: read dedup clear failed: {e}"),
+    }
+}
+
 /// `sqz hook <tool>` — process a PreToolUse hook invocation.
 /// Reads JSON from stdin, rewrites bash commands to pipe through sqz.
 fn cmd_hook(tool: &str) {
@@ -3883,6 +3907,10 @@ fn cmd_hook(tool: &str) {
         match SqzEngine::new() {
             Ok(engine) => {
                 engine.cache_manager().notify_compaction();
+                // Read dedup stubs point at text the conversation already
+                // saw; compaction may have dropped it from context, so the
+                // dedup rows for this conversation go with it.
+                clear_read_seen_for_precompact(engine.session_store(), &input);
                 eprintln!("[sqz] precompact: marked cached refs stale");
             }
             Err(e) => {

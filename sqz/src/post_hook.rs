@@ -4,6 +4,11 @@
 //! rest of the payload feeds Claude Code's edit tracking; for MCP, only
 //! the `type: "text"` blocks inside `content` are replaced, so image
 //! blocks and every sibling key survive byte exact.
+//!
+//! A third path is opt-in: with `SQZ_READ_DEDUP=1`, a Read whose bytes
+//! are unchanged since this conversation's last read of the same
+//! (session, agent, path, range) key is replaced by a one-line stub
+//! before the lossless pass runs.
 
 use crate::cli_proxy::{catch_panic, CliProxy, InterceptOptions};
 use sqz_engine::PostToolUseBody;
@@ -105,11 +110,13 @@ fn written_block_text(response: &serde_json::Value, idx: usize) -> Option<&str> 
 /// The hook's JSON reply, or `None` to leave the result as it is.
 pub fn claude_post_tool_use(input: &str) -> Option<String> {
     let proxy = CliProxy::new().ok()?;
-    claude_post_tool_use_with(input, &proxy)
+    // Read dedup is opt-in, and the flag is read once per hook call.
+    let read_dedup = read_dedup_enabled(std::env::var("SQZ_READ_DEDUP").ok().as_deref());
+    claude_post_tool_use_with(input, &proxy, read_dedup)
 }
 
 /// The same, with a caller-supplied engine, so tests never touch `~/.sqz`.
-fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
+fn claude_post_tool_use_with(input: &str, proxy: &CliProxy, read_dedup: bool) -> Option<String> {
     let target = sqz_engine::claude_post_tool_use_target(input)?;
     // Never answer a hook with a `§ref`: commit c2a887c made this
     // unconditional, and a Read result is content the model has to see
@@ -158,7 +165,20 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
                     .map(str::to_string);
                 (path, text)
             };
-            if let Some(text) = text {
+            // Opt-in dedup, decided before the lossless pass: when the
+            // bytes match this conversation's last read of the same
+            // (session, agent, path, range) key, a stub replaces the
+            // content and the lossless pass is skipped entirely.
+            let mut stubbed = false;
+            if read_dedup {
+                if let (Some(key), Some(text)) = (read_dedup_key(input), text.as_deref()) {
+                    stubbed =
+                        try_stub_unchanged_read(&mut response, proxy, &target.label, &key, text);
+                }
+            }
+            if stubbed {
+                changed = true;
+            } else if let Some(text) = text {
                 let structured = is_structured_read(&path, &text);
                 if !text.is_empty() && !structured {
                     // A Read result is file content. Every lossy stage
@@ -336,6 +356,130 @@ fn strip_json_whitespace(text: &str) -> Option<String> {
     }
 }
 
+/// Whether read dedup is on: `SQZ_READ_DEDUP` trimmed to `1` or `true`
+/// (any case). Unset, empty, or anything else is off.
+fn read_dedup_enabled(value: Option<&str>) -> bool {
+    let Some(v) = value.map(str::trim) else {
+        return false;
+    };
+    v == "1" || v.eq_ignore_ascii_case("true")
+}
+
+/// One Read's dedup identity: conversation, agent, file, and the window
+/// of the file the Read asked for. The savings round 3 T3 repeat-read
+/// spike found the same files re-read within one conversation, so
+/// content equality is checked by hash under this key, never assumed
+/// from the key alone.
+#[derive(Debug, PartialEq)]
+struct ReadDedupKey {
+    session_id: String,
+    agent_id: String,
+    path: String,
+    offset: i64,
+    limit: i64,
+}
+
+/// The dedup key a PostToolUse input names, or `None` when the payload
+/// carries no `session_id`: without one, nothing can be keyed to a
+/// conversation and the read must pass through. A missing `agent_id`
+/// means the main agent; a missing `offset` or `limit` becomes -1, the
+/// sentinel whole-file reads are stored under.
+fn read_dedup_key(input: &str) -> Option<ReadDedupKey> {
+    let value: serde_json::Value = serde_json::from_str(input).ok()?;
+    let session_id = value.get("session_id")?.as_str()?.to_string();
+    let agent_id = value
+        .get("agent_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let tool_input = value.get("tool_input")?;
+    let path = tool_input.get("file_path")?.as_str()?.to_string();
+    let window = |field: &str| tool_input.get(field).and_then(|v| v.as_i64()).unwrap_or(-1);
+    Some(ReadDedupKey {
+        session_id,
+        agent_id,
+        path,
+        offset: window("offset"),
+        limit: window("limit"),
+    })
+}
+
+/// Decide one read against the store, and stub the reply when the bytes
+/// are unchanged since this conversation's last read of the key. Returns
+/// whether the reply was stubbed; only `file.content` is replaced, so
+/// every sibling key survives byte exact. Any store error passes the
+/// read through: a broken dedup table must never block a Read.
+fn try_stub_unchanged_read(
+    response: &mut serde_json::Value,
+    proxy: &CliProxy,
+    label: &str,
+    key: &ReadDedupKey,
+    text: &str,
+) -> bool {
+    let store = proxy.engine().session_store();
+    let sha = sqz_engine::CacheManager::sha256_hex(text.as_bytes());
+    let row = match store.read_seen_get(
+        &key.session_id,
+        &key.agent_id,
+        &key.path,
+        key.offset,
+        key.limit,
+    ) {
+        Ok(row) => row,
+        Err(_) => return false,
+    };
+    let Some(row) = row else {
+        // First read of this key: record the bytes, send them in full.
+        upsert_read_seen(store, key, &sha, false);
+        return false;
+    };
+    if row.sha256 != sha || row.stubbed {
+        // The file changed since the last read, or the last reply was a
+        // stub and the conversation is owed the real text again: record
+        // the bytes and send them in full.
+        upsert_read_seen(store, key, &sha, false);
+        return false;
+    }
+    let num_lines = response
+        .get("file")
+        .and_then(|f| f.get("numLines"))
+        .and_then(|v| v.as_i64())
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| text.lines().count() as i64);
+    let stub = format!(
+        "[sqz] {} is unchanged since your last Read of it in this conversation \
+         ({} lines, sha256 {}). Its text is above. To see it again, Read it again.",
+        key.path,
+        num_lines,
+        &sha[..12]
+    );
+    if !write_back_read(response, stub.clone()) {
+        return false;
+    }
+    upsert_read_seen(store, key, &sha, true);
+    proxy.log_hook_saving(label, text, &stub, "read_dedup");
+    true
+}
+
+/// Record the read-dedup row. Best effort: a store error here must not
+/// turn a finished decision into a blocked Read.
+fn upsert_read_seen(
+    store: &sqz_engine::SessionStore,
+    key: &ReadDedupKey,
+    sha256: &str,
+    stubbed: bool,
+) {
+    let _ = store.read_seen_upsert(
+        &key.session_id,
+        &key.agent_id,
+        &key.path,
+        key.offset,
+        key.limit,
+        sha256,
+        stubbed,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,7 +537,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy);
+        let reply = claude_post_tool_use_with(&payload, &proxy, false);
         let reply = reply.expect("ANSI-only read saved nothing");
         let got = content_of(&reply);
 
@@ -431,7 +575,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
         // Nothing to strip, so there is nothing to save and no reply.
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
     }
 
     #[test]
@@ -463,7 +607,7 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&payload).is_some(),
             "payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
 
         // A JSON read is refused on its extension alone, even though
         // stripping its escapes would have saved plenty.
@@ -476,7 +620,7 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&payload).is_some(),
             "payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
     }
 
     #[test]
@@ -495,7 +639,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy);
+        let reply = claude_post_tool_use_with(&payload, &proxy, false);
         let reply = reply.expect("ANSI-only read saved nothing");
         let got = content_of(&reply);
         let before: Vec<&str> = content.split('\n').collect();
@@ -556,7 +700,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy);
+        let reply = claude_post_tool_use_with(&payload, &proxy, false);
         let reply = reply.expect("ANSI-laden MCP result saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         assert_eq!(
@@ -598,7 +742,7 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&payload).is_some(),
             "payload rejected before the hook ran"
         );
-        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let reply = claude_post_tool_use_with(&payload, &proxy, false).expect("saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         let out = &json["hookSpecificOutput"]["updatedToolOutput"];
         assert!(out.is_array(), "the array shape must survive: {out}");
@@ -619,7 +763,7 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&payload).is_some(),
             "payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
     }
 
     #[test]
@@ -637,7 +781,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
         // Nothing to strip, so there is nothing to save and no reply.
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
     }
 
     /// The scanner's own contract: whitespace outside strings drops,
@@ -703,7 +847,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let reply = claude_post_tool_use_with(&payload, &proxy, false).expect("saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         let out = &json["hookSpecificOutput"]["updatedToolOutput"];
         assert_eq!(out["isError"].as_bool(), Some(false), "sibling keys must survive");
@@ -754,7 +898,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let reply = claude_post_tool_use_with(&payload, &proxy, false).expect("saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         let got = json["hookSpecificOutput"]["updatedToolOutput"]["content"][0]["text"]
             .as_str()
@@ -782,7 +926,7 @@ mod tests {
         );
         // Not JSON, so whitespace removal does not apply, and clean text
         // saves nothing: no reply.
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
     }
 
     #[test]
@@ -804,7 +948,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
         // Nothing outside a string to drop, so there is nothing to save.
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
     }
 
     #[test]
@@ -823,7 +967,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let reply = claude_post_tool_use_with(&payload, &proxy, false).expect("saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         let out = &json["hookSpecificOutput"]["updatedToolOutput"];
         assert_eq!(out["isError"].as_bool(), Some(false), "sibling keys must survive");
@@ -894,7 +1038,7 @@ mod tests {
             "payload rejected before the hook ran"
         );
 
-        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let reply = claude_post_tool_use_with(&payload, &proxy, false).expect("saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         let out = &json["hookSpecificOutput"]["updatedToolOutput"];
         assert!(out.is_array(), "the array shape must survive: {out}");
@@ -935,7 +1079,7 @@ mod tests {
             text.len()
         );
         let payload = mcp_payload(serde_json::json!([mcp_text_block(&text)]));
-        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let reply = claude_post_tool_use_with(&payload, &proxy, false).expect("saved nothing");
         let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
         let blocks = json["hookSpecificOutput"]["updatedToolOutput"]["content"]
             .as_array()
@@ -960,7 +1104,7 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&payload).is_some(),
             "payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_some());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_some());
 
         let store = proxy.engine().session_store();
         let stats = store.compression_stats().unwrap();
@@ -998,7 +1142,7 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&payload).is_some(),
             "payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&payload, &proxy).is_some());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_some());
 
         let store = proxy.engine().session_store();
         let (_, tokens_in, tokens_out, rows) = store
@@ -1047,17 +1191,341 @@ mod tests {
             sqz_engine::claude_post_tool_use_target(&read).is_some(),
             "Read payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&read, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&read, &proxy, false).is_none());
 
         let mcp = mcp_payload(serde_json::json!([mcp_text_block("\x1b[32mok\x1b[0m\n")]));
         assert!(
             sqz_engine::claude_post_tool_use_target(&mcp).is_some(),
             "MCP payload rejected before the hook ran"
         );
-        assert!(claude_post_tool_use_with(&mcp, &proxy).is_none());
+        assert!(claude_post_tool_use_with(&mcp, &proxy, false).is_none());
 
         let store = proxy.engine().session_store();
         assert_eq!(store.compression_stats().unwrap().total_compressions, 0);
         assert!(store.stage_breakdown().unwrap().is_empty());
+    }
+
+    // ── Read dedup (SQZ_READ_DEDUP, opt-in) ─────────────────────────────
+
+    /// A Read payload carrying the fields read dedup keys on: the
+    /// conversation, the agent, and the file window the Read asked for.
+    /// `None` omits the field, so a test can leave a key unparseable.
+    fn dedup_read_payload(
+        session_id: Option<&str>,
+        agent_id: Option<&str>,
+        path: &str,
+        content: &str,
+    ) -> String {
+        let mut payload = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": path},
+            "tool_response": {
+                "type": "text",
+                "file": {
+                    "filePath": path,
+                    "content": content,
+                    "numLines": content.lines().count(),
+                    "startLine": 1,
+                    "totalLines": content.lines().count(),
+                },
+            },
+        });
+        if let Some(agent) = agent_id {
+            payload["agent_id"] = serde_json::Value::String(agent.to_string());
+        }
+        if let Some(session) = session_id {
+            payload["session_id"] = serde_json::Value::String(session.to_string());
+        }
+        serde_json::to_string(&payload).unwrap()
+    }
+
+    /// Clean text over the engine's 2000-char read minimum, with no
+    /// escape bytes: the lossless pass has nothing to strip, so any
+    /// reply can only come from dedup.
+    fn plain_content(tag: &str) -> String {
+        (0..60)
+            .map(|i| format!("line {i} {tag}: {}\n", "word ".repeat(12)))
+            .collect()
+    }
+
+    #[test]
+    fn read_dedup_flag_rule() {
+        assert!(!read_dedup_enabled(None));
+        assert!(!read_dedup_enabled(Some("")));
+        assert!(!read_dedup_enabled(Some("0")));
+        assert!(!read_dedup_enabled(Some("yes")));
+        assert!(read_dedup_enabled(Some("1")));
+        assert!(read_dedup_enabled(Some(" true ")));
+        assert!(read_dedup_enabled(Some("TRUE")));
+        assert!(read_dedup_enabled(Some("TrUe")));
+    }
+
+    /// Off is the default: repeated reads of the same bytes go through
+    /// untouched, and nothing is recorded for dedup.
+    #[test]
+    fn read_dedup_off_passes_reads_through() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let payload = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, false).is_none());
+        let store = proxy.engine().session_store();
+        assert_eq!(store.compression_stats().unwrap().total_compressions, 0);
+        assert!(
+            store
+                .read_seen_get("sess-1", "", "/repo/a.txt", -1, -1)
+                .unwrap()
+                .is_none(),
+            "dedup off must not record a read"
+        );
+    }
+
+    /// The alternating cadence: full, stub, full, stub. Each stub is
+    /// answered with the real text again, so the model never sits on a
+    /// stub twice in a row.
+    #[test]
+    fn read_dedup_repeated_reads_alternate_full_and_stub() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let payload = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        // Read 1: unseen key, full text passes through.
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_none());
+        // Read 2: same bytes, now stubbed.
+        let reply = claude_post_tool_use_with(&payload, &proxy, true)
+            .expect("second read should be stubbed");
+        assert!(content_of(&reply).contains("/repo/a.txt"));
+        // Read 3: the stub broke the run, so the real text comes back.
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_none());
+        // Read 4: stubbed again.
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_some());
+
+        let store = proxy.engine().session_store();
+        let row = store
+            .read_seen_get("sess-1", "", "/repo/a.txt", -1, -1)
+            .unwrap()
+            .expect("the key must be recorded");
+        assert!(row.stubbed, "the last reply was a stub");
+    }
+
+    /// Changed bytes are never a repeat: they go out in full and become
+    /// the new baseline hash.
+    #[test]
+    fn read_dedup_changed_text_is_sent_in_full_and_rehashed() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let first = plain_content("alpha");
+        let second = plain_content("beta");
+        let payload_a = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &first);
+        let payload_b = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &second);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload_a).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload_a, &proxy, true).is_none());
+        assert!(claude_post_tool_use_with(&payload_b, &proxy, true).is_none());
+
+        let store = proxy.engine().session_store();
+        let sha = sqz_engine::CacheManager::sha256_hex(second.as_bytes());
+        let row = store
+            .read_seen_get("sess-1", "", "/repo/a.txt", -1, -1)
+            .unwrap()
+            .expect("the key must be recorded");
+        assert_eq!(row.sha256, sha, "the stored hash must describe the new bytes");
+        assert!(!row.stubbed);
+        // The old bytes are no longer a repeat of the new baseline.
+        assert!(claude_post_tool_use_with(&payload_a, &proxy, true).is_none());
+    }
+
+    /// Main agent and subagent are separate keys: neither stubs the
+    /// other's read, in either order.
+    #[test]
+    fn read_dedup_subagent_and_main_reads_are_separate() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let main = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        let sub = dedup_read_payload(Some("sess-1"), Some("agent-7"), "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&sub).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        // Main first, then sub: the subagent's first read is its own key,
+        // so it is full text, not a stub of the main agent's read.
+        assert!(claude_post_tool_use_with(&main, &proxy, true).is_none());
+        assert!(claude_post_tool_use_with(&sub, &proxy, true).is_none());
+        // Each agent's second read is its own repeat: stubbed.
+        assert!(claude_post_tool_use_with(&sub, &proxy, true).is_some());
+        assert!(claude_post_tool_use_with(&main, &proxy, true).is_some());
+    }
+
+    /// A window (offset, limit) is part of the key: a partial read is
+    /// not a repeat of the whole file.
+    #[test]
+    fn read_dedup_range_is_part_of_the_key() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let full = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        let mut value: serde_json::Value = serde_json::from_str(&full).unwrap();
+        value["tool_input"]["offset"] = serde_json::json!(10);
+        value["tool_input"]["limit"] = serde_json::json!(20);
+        let ranged = serde_json::to_string(&value).unwrap();
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&ranged).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        assert!(claude_post_tool_use_with(&full, &proxy, true).is_none());
+        // The ranged read is a different key: full text, not a stub.
+        assert!(claude_post_tool_use_with(&ranged, &proxy, true).is_none());
+        // Ranged read again: now it is the repeat.
+        assert!(claude_post_tool_use_with(&ranged, &proxy, true).is_some());
+
+        let store = proxy.engine().session_store();
+        assert!(
+            store
+                .read_seen_get("sess-1", "", "/repo/a.txt", -1, -1)
+                .unwrap()
+                .is_some(),
+            "the whole-file key must be recorded"
+        );
+        assert!(
+            store
+                .read_seen_get("sess-1", "", "/repo/a.txt", 10, 20)
+                .unwrap()
+                .is_some(),
+            "the ranged key must be recorded"
+        );
+    }
+
+    /// Two conversations never stub each other's reads.
+    #[test]
+    fn read_dedup_different_sessions_never_stub_each_other() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let a = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        let b = dedup_read_payload(Some("sess-2"), None, "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&a).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&a, &proxy, true).is_none());
+        assert!(claude_post_tool_use_with(&b, &proxy, true).is_none());
+        assert!(claude_post_tool_use_with(&a, &proxy, true).is_some());
+        assert!(claude_post_tool_use_with(&b, &proxy, true).is_some());
+    }
+
+    /// A payload with no session_id cannot be keyed, so it never stubs
+    /// and never records a row.
+    #[test]
+    fn read_dedup_missing_session_id_never_stubs() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let payload = dedup_read_payload(None, None, "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(read_dedup_key(&payload).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_none());
+        let store = proxy.engine().session_store();
+        assert_eq!(store.compression_stats().unwrap().total_compressions, 0);
+    }
+
+    /// The stub replaces `file.content` and nothing else: `filePath`,
+    /// `numLines`, `startLine`, `totalLines`, the outer `type` and the
+    /// reply's `hookEventName` all survive byte exact.
+    #[test]
+    fn read_dedup_stub_replaces_only_file_content() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let payload = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_none());
+        let reply = claude_post_tool_use_with(&payload, &proxy, true)
+            .expect("second read should be stubbed");
+
+        let stubbed: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let out = &stubbed["hookSpecificOutput"];
+        assert_eq!(out["hookEventName"], serde_json::json!("PostToolUse"));
+        let stub_file = &out["updatedToolOutput"]["file"];
+        let orig_file = &original["tool_response"]["file"];
+        assert_eq!(out["updatedToolOutput"]["type"], serde_json::json!("text"));
+        for key in ["filePath", "numLines", "startLine", "totalLines"] {
+            assert_eq!(
+                stub_file[key],
+                orig_file[key],
+                "{key} changed in the stub reply"
+            );
+        }
+        let stub_text = stub_file["content"].as_str().expect("stub content");
+        assert_ne!(stub_text, content);
+        let sha12 = sqz_engine::CacheManager::sha256_hex(content.as_bytes());
+        assert!(stub_text
+            .starts_with("[sqz] /repo/a.txt is unchanged since your last Read"));
+        let window = format!("(60 lines, sha256 {})", &sha12[..12]);
+        assert!(stub_text.contains(&window), "stub missing {window}");
+        assert!(stub_text.ends_with("To see it again, Read it again."));
+    }
+
+    /// Only the stub writes a log row, and it claims a real saving: the
+    /// pass-through reads of the same key log nothing.
+    #[test]
+    fn read_dedup_saving_is_logged() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = plain_content("alpha");
+        let payload = dedup_read_payload(Some("sess-1"), None, "/repo/a.txt", &content);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_none());
+        assert!(claude_post_tool_use_with(&payload, &proxy, true).is_some());
+
+        let store = proxy.engine().session_store();
+        let (_, tokens_in, tokens_out, rows) = store
+            .stage_breakdown()
+            .unwrap()
+            .into_iter()
+            .find(|(stage, _, _, _)| stage == "read_dedup")
+            .expect("no read_dedup row in the log");
+        assert_eq!(rows, 1, "only the stubbed read logs a row");
+        assert!(tokens_in > tokens_out);
+        assert_eq!(
+            store.compression_stats().unwrap().total_compressions,
+            1,
+            "the pass-through read must not log"
+        );
     }
 }

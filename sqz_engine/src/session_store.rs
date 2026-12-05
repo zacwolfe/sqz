@@ -190,7 +190,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS recall_index USING fts5(
     kind UNINDEXED,
     created_at UNINDEXED
 );
-"#;
+
+-- Read-dedup bookkeeping (opt-in via `SQZ_READ_DEDUP`). One row per
+-- (session, agent, file, range) Read, holding the content hash last seen
+-- for that key and whether the reply was stubbed as unchanged. Rows older
+-- than seven days are deleted by the next upsert; see
+-- `SessionStore::read_seen_upsert`.
+CREATE TABLE IF NOT EXISTS read_seen (
+    session_id TEXT NOT NULL,
+    agent_id   TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    offset_n   INTEGER NOT NULL,
+    limit_n    INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    stubbed    INTEGER NOT NULL DEFAULT 0,
+    seen_at    TEXT NOT NULL,
+    PRIMARY KEY (session_id, agent_id, path, offset_n, limit_n)
+);"#;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -339,6 +355,14 @@ fn row_to_summary(
 }
 
 // ── SessionStore ──────────────────────────────────────────────────────────────
+
+/// The row [`SessionStore::read_seen_get`] returns: the content hash
+/// last seen for a Read key, and whether the reply for that read was
+/// stubbed as unchanged.
+pub struct ReadSeenRow {
+    pub sha256: String,
+    pub stubbed: bool,
+}
 
 impl SessionStore {
     /// Construct a `SessionStore` from an already-open `Connection`.
@@ -1670,6 +1694,100 @@ impl SessionStore {
         Ok(count)
     }
 
+    /// Look up the read-dedup row for one (session, agent, file, range)
+    /// key. `None` when the key has not been seen in this conversation.
+    pub fn read_seen_get(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        path: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Option<ReadSeenRow>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT sha256, stubbed FROM read_seen \
+                 WHERE session_id = ?1 AND agent_id = ?2 AND path = ?3 \
+                   AND offset_n = ?4 AND limit_n = ?5",
+            )
+            .map_err(SqzError::SessionStore)?;
+        match stmt.query_row(
+            params![session_id, agent_id, path, offset, limit],
+            |row| {
+                Ok(ReadSeenRow {
+                    sha256: row.get(0)?,
+                    stubbed: row.get(1)?,
+                })
+            },
+        ) {
+            Ok(row) => Ok(Some(row)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(SqzError::SessionStore(e)),
+        }
+    }
+
+    /// Record (or refresh) the read-dedup row for one key: the content
+    /// hash last seen and whether the reply was stubbed. Also deletes rows
+    /// whose `seen_at` is older than seven days, so the table cannot grow
+    /// without bound across long-lived and abandoned conversations.
+    pub fn read_seen_upsert(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        path: &str,
+        offset: i64,
+        limit: i64,
+        sha256: &str,
+        stubbed: bool,
+    ) -> Result<()> {
+        let now = Utc::now();
+        // String comparison is safe here: every `seen_at` is written by
+        // chrono as RFC 3339 in UTC, which sorts lexicographically.
+        let cutoff = (now - chrono::Duration::days(7)).to_rfc3339();
+        self.db
+            .execute("DELETE FROM read_seen WHERE seen_at < ?1", params![cutoff])
+            .map_err(SqzError::SessionStore)?;
+        self.db
+            .execute(
+                "INSERT INTO read_seen \
+                 (session_id, agent_id, path, offset_n, limit_n, sha256, stubbed, seen_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT (session_id, agent_id, path, offset_n, limit_n) \
+                 DO UPDATE SET sha256 = excluded.sha256, \
+                               stubbed = excluded.stubbed, \
+                               seen_at = excluded.seen_at",
+                params![
+                    session_id,
+                    agent_id,
+                    path,
+                    offset,
+                    limit,
+                    sha256,
+                    stubbed,
+                    now.to_rfc3339()
+                ],
+            )
+            .map_err(SqzError::SessionStore)?;
+        Ok(())
+    }
+
+    /// Delete read-dedup rows for one session, or every session's rows
+    /// when `session_id` is `None`. Called by the PreCompact hook: after
+    /// compaction the model may no longer hold the text a stub points at,
+    /// so the next Read of each file must be full again.
+    pub fn clear_read_seen(&self, session_id: Option<&str>) -> Result<()> {
+        match session_id {
+            Some(id) => self.db.execute(
+                "DELETE FROM read_seen WHERE session_id = ?1",
+                params![id],
+            ),
+            None => self.db.execute("DELETE FROM read_seen", params![]),
+        }
+        .map_err(SqzError::SessionStore)?;
+        Ok(())
+    }
+
     /// Full reset: clear cache, stats, sessions, known files, and metadata.
     /// Equivalent to deleting sessions.db and letting sqz recreate it.
     pub fn reset_all(&self) -> Result<()> {
@@ -2885,5 +3003,63 @@ mod tests {
             .find(|(d, _, _)| d == "/proj/negative")
             .unwrap();
         assert_eq!(negative.2, 0, "negative savings clamp to zero");
+    }
+
+    #[test]
+    fn read_seen_round_trips_get_upsert_clear() {
+        let store = in_memory_store();
+        // Unknown key returns None.
+        assert!(store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().is_none());
+
+        // Upsert then get returns the stored hash and stubbed flag.
+        store.read_seen_upsert("s1", "", "/a.rs", -1, -1, "abc123", false).unwrap();
+        let row = store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().unwrap();
+        assert_eq!(row.sha256, "abc123");
+        assert!(!row.stubbed);
+
+        // Upsert on the same key updates in place rather than duplicating.
+        store.read_seen_upsert("s1", "", "/a.rs", -1, -1, "def456", true).unwrap();
+        let row = store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().unwrap();
+        assert_eq!(row.sha256, "def456");
+        assert!(row.stubbed);
+
+        // A different range is a distinct key, unaffected by the upsert.
+        assert!(store.read_seen_get("s1", "", "/a.rs", 10, 20).unwrap().is_none());
+
+        // Clearing one session leaves other sessions' rows intact.
+        store.read_seen_upsert("s2", "", "/a.rs", -1, -1, "xyz789", false).unwrap();
+        store.clear_read_seen(Some("s1")).unwrap();
+        assert!(store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().is_none());
+        assert!(store.read_seen_get("s2", "", "/a.rs", -1, -1).unwrap().is_some());
+
+        // Clearing with None wipes every session.
+        store.clear_read_seen(None).unwrap();
+        assert!(store.read_seen_get("s2", "", "/a.rs", -1, -1).unwrap().is_none());
+    }
+
+    #[test]
+    fn read_seen_upsert_purges_rows_older_than_seven_days() {
+        let store = in_memory_store();
+        // Seed a stale row directly with an old seen_at timestamp.
+        let stale = (Utc::now() - chrono::Duration::days(8)).to_rfc3339();
+        store
+            .db
+            .execute(
+                "INSERT INTO read_seen \
+                 (session_id, agent_id, path, offset_n, limit_n, sha256, stubbed, seen_at) \
+                 VALUES ('s1', '', '/old.rs', -1, -1, 'stale', 0, ?1)",
+                rusqlite::params![stale],
+            )
+            .unwrap();
+        assert!(store.read_seen_get("s1", "", "/old.rs", -1, -1).unwrap().is_some());
+
+        // Any upsert triggers the prune, removing the stale row.
+        store.read_seen_upsert("s1", "", "/new.rs", -1, -1, "fresh", false).unwrap();
+        assert!(
+            store.read_seen_get("s1", "", "/old.rs", -1, -1).unwrap().is_none(),
+            "row older than seven days must be purged by the next upsert"
+        );
+        // The fresh row survives.
+        assert!(store.read_seen_get("s1", "", "/new.rs", -1, -1).unwrap().is_some());
     }
 }
