@@ -798,7 +798,7 @@ the host or the protocol, not another pipeline stage.
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
-| MCP compressions record no content hash | the limit label now comes from the hook at `sqz-mcp/src/lib.rs:290`, and `expand` still cannot resolve an MCP `§ref` because the compressed text carries no content hash | S | low |
+| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so server rows are attributable but carry no `content_hash`, and `expand` cannot resolve an MCP `§ref`; the post hook's MCP rewrites take the lossless path in `sqz/src/cli_proxy.rs`, which returns before it logs, so they leave no row at all | S | low |
 
 ### Closed since this table was written
 
