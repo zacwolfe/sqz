@@ -149,7 +149,7 @@ same way. A fixture not listed did not move.
 | 11 | `618cde4` | api 9139 -> 7267 |
 | 12 | `93308d2` | none of the ten; a `Read` result is file content, not command output |
 | 12b | `dbed16e` | none; a test: a settings file written by an older `init` still matches only `Bash`, so the hook never fires for a `Read` until `sqz init` refreshes the matcher |
-| 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk` |
+| 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk`, and a 200-object JSON array goes 33983 -> 22381 bytes in `post_hook::tests::mcp_json_fixture_200_objects_is_minified` |
 | 14 | `23a1324` | none of the ten; the CLAUDE.md guidance block `sqz init` writes goes 4257 -> 969 bytes, 1064 -> 242 tokens |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
@@ -450,15 +450,34 @@ and `dbed16e` proves a stale entry is replaced rather than duplicated.
 ### 13 MCP results are compressed inside the post hook
 
 The PostToolUse matcher is now `^(Bash|Read|mcp__.*)$`, so MCP results reach the
-hook. Each `text` content block is compressed and written back with
-`updatedToolOutput`. Only invisible bytes are removed: ANSI escapes and repeated
-progress frames. A rewrite is kept only when it saves at least 16 tokens
-(`MIN_SAVING_TOKENS`), and the hook passes `no_cache: true`.
+hook. Each `text` content block is rewritten and written back with
+`updatedToolOutput`. Two lossless passes run on it. The first is the one the
+`Read` path uses: ANSI escape sequences are dropped and runs of progress frames
+are collapsed to their last frame. The second removes whitespace from
+JSON-shaped text with a character scanner, so indentation and the space after a
+colon or a comma go away while every string byte, every key, and every digit of
+every number survive exactly; key order is untouched because nothing is parsed
+and re-serialized. A stripped result is kept only when parsing it with
+`serde_json::Value` yields a value equal to the value parsed from the original,
+which turns a scanner bug into a no-op rather than a corruption. A rewrite is
+kept only when it saves at least 16 tokens (`MIN_SAVING_TOKENS`), the hook
+passes `no_cache: true`, and each kept block writes a `compression_log` row with
+the stage set to `mcp_hook`.
 
-Limitations: the only measurement is the synthetic ANSI fixture above; there is
-no real-transcript measurement; JSON-shaped MCP payloads mostly do not shrink;
-and `expand` cannot resolve an MCP `§ref` because the compressed text carries no
-content hash.
+A replay of 204 recorded MCP results carrying 143,170 tokens measured what the
+pipeline did before either pass existed: nothing. Of those tokens, 54,157 sat in
+pretty-printed JSON, where removing whitespace takes 7,303, 13.5%. Sixty-five
+results were tables carrying 63,918 tokens and 69 carried other JSON shapes
+carrying 25,046.
+
+Limitations: the second pass removes whitespace only, so it does nothing for a
+payload that is already minified and nothing for MCP shapes that are not JSON.
+The replay predates it, so the post-fix saving is measured on a fixture rather
+than on the corpus: the 200-object bare array in
+`post_hook::tests::mcp_json_fixture_200_objects_is_minified` goes 33983 -> 22381
+bytes, and that is the only post-fix number here. `expand` still cannot resolve
+an MCP `§ref`, because these rewrites return before the pipeline records a
+`content_hash`.
 
 ### 14 The CLAUDE.md guidance block fits in a quarter of the bytes
 
@@ -466,8 +485,9 @@ The managed block `sqz init` writes into a project CLAUDE.md went from 4257 to
 969 bytes and from 1064 to 242 tokens, 77% fewer bytes, measured across the
 three installed variants (969, 981, 954 bytes).
 
-Limitations: it refreshes only when `sqz init` rewrites the block, and the
-saving is 1064 tokens once per session against a per-turn cost of zero.
+Limitations: it refreshes only when `sqz init` rewrites the block. The saving is
+not one-time: the block rides in every request, so 1064 - 242 = 822 fewer tokens
+are paid back on every request in the session.
 
 ## Evidence the fixes are working
 
@@ -800,7 +820,7 @@ the host or the protocol, not another pipeline stage.
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
-| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so server rows are attributable but carry no `content_hash`, and `expand` cannot resolve an MCP `§ref`; the post hook's MCP rewrites take the lossless path in `sqz/src/cli_proxy.rs`, which returns before it logs, so they leave no row at all | S | low |
+| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so server rows are attributable but carry no `content_hash`, and `expand` cannot resolve an MCP `§ref`; the post hook's MCP rewrites now log a row labelled `mcp_hook`, but that row carries no `content_hash` either | S | low |
 
 ### Closed since this table was written
 
@@ -876,8 +896,26 @@ the host or the protocol, not another pipeline stage.
   path before running, so an operator's environment cannot change what the
   fixtures compress to, and it runs each fixture through `sqz` and fails
   unless the output matches `expected.tsv` (51910d6, scripts/audit/corpus.sh).
+- MCP `text` blocks are minified inside the post hook by a character scanner rather than by re-serializing parsed JSON, and the result is kept only when a `serde_json::Value` re-parse compares equal (round 2, sqz/src/post_hook.rs).
+- `Read` and MCP hook rewrites each record a `compression_log` row labelled `read_hook` or `mcp_hook`, so `sqz gain` counts hook savings (round 2, sqz/src/cli_proxy.rs, sqz/src/post_hook.rs).
+- The repeat-read opportunity is measured rather than assumed: exact dedup reaches 5,270 calls and 3,989,701 tokens over the jcode corpus, 8.33% of tool-result tokens, and the larger path-level pool needs delta or similar-content dedup (see the jcode section above).
 
-## What a repeat-read cache would recover (260205 spike)
+### Not done in savings rounds 1 and 2
+
+These were considered and deliberately left out, so a later reader does not
+assume the rounds above exhausted the list.
+
+- TOON output: not implemented.
+- Key, field, or row removal from JSON: the minifier removes whitespace only, so
+  a payload whose size is in its names or its rows does not shrink.
+- Truncation of oversized results: hook rewrites never truncate.
+- A repeat-read cache: the ceiling is measured above, but no cache was built and
+  `Read` results still cannot come back as a `§ref`.
+- A stub-hook audit of the hook's own overhead: never run.
+- A post-fix replay of recorded MCP results: the saving is measured on one
+  synthetic fixture rather than on the corpus.
+
+## Exact-dedup ceiling over jcode sessions (2026-12-04)
 
 The spike corpus is 533 jcode sessions from 2026-11-03 to 2026-12-05: 211,767
 messages, 47,914,079 tool-result tokens, 191,791,929 bytes, 7,285,465 text
@@ -905,6 +943,12 @@ primary ones. This corpus is jcode sessions rather than the Claude Code
 transcripts used elsewhere in the document, so the existing "61% of reads that
 repeat" row in "## Still open" describes a different population and these
 numbers do not contradict it.
+
+One measurement planned for this round was not run: the stub-hook audit, which
+would have recorded what each hook invocation costs against the bytes it saves.
+It was dropped rather than deferred. The corpus above already measures what the
+hook compresses, and a stub that exits immediately would have measured
+interpreter startup, not the token cost the figure needs.
 
 ## Untapped opportunities (261129 survey)
 
@@ -1007,6 +1051,12 @@ project. It has no per-stage attribution and no per-tool-class breakdown, so the
 pipeline cannot report which stage paid on a given run, the twenty-three dormant
 modules above cannot be measured at all, and the ordering in this section is
 argument rather than evidence.
+
+The post hook is the exception. A rewritten `Read` payload now logs a row with
+the stage `read_hook` and a rewritten MCP block logs one with the stage
+`mcp_hook`, both with token counts, so hook savings reach `sqz gain` instead of
+staying invisible. Those rows carry no `content_hash` and no resolved text, so
+they answer how much the hook saved and not what it saved it from.
 
 The cheapest way to convert the rest of this list into numbers is to instrument
 per-stage attribution in `gain` and to measure the 30000-char cliff, since both
