@@ -703,6 +703,34 @@ impl CliProxy {
         );
     }
 
+    /// Record a PostToolUse hook's saving so `sqz gain` can see it.
+    ///
+    /// The Read and MCP branches compress with `lossless: true`, which
+    /// returns from `intercept_output_with_options` before the pipeline
+    /// logs anything, so their savings never reached `compression_log`.
+    ///
+    /// Logs nothing when the compressed text is not shorter than the
+    /// original: a row claiming a saving the hook did not make would
+    /// inflate every total read back from the log. The byte/4 estimate and
+    /// the project lookup are the ones `log_dedup_hit` uses.
+    pub fn log_hook_saving(&self, label: &str, original: &str, compressed: &str, stage: &str) {
+        if compressed.len() >= original.len() {
+            return;
+        }
+        let tokens_original = (original.len() as u32 + 3) / 4;
+        let tokens_compressed = (compressed.len() as u32 + 3) / 4;
+        let project = std::env::current_dir().ok();
+        let project_str = project.as_ref().map(|p| p.to_string_lossy().to_string());
+        let _ = self.engine.session_store().log_compression_hashed(
+            tokens_original,
+            tokens_compressed,
+            &[stage.to_string()],
+            label,
+            project_str.as_deref(),
+            None,
+        );
+    }
+
     /// Internal: run `output` through the engine pipeline.
     /// Uses adaptive compression: escalates to aggressive mode when
     /// session token pressure is high (research-backed: ACC-RAG, ACON).

@@ -78,6 +78,30 @@ fn write_back_block(response: &mut serde_json::Value, idx: usize, text: String) 
     true
 }
 
+/// The `content` a Read reply now holds, so a caller can log the saving
+/// against the text that actually goes out.
+fn written_read_text(response: &serde_json::Value) -> Option<&str> {
+    response
+        .get("file")
+        .and_then(|f| f.get("content"))
+        .and_then(|v| v.as_str())
+}
+
+/// The `text` the block at `idx` now holds, read back the same way
+/// [`write_back_block`] wrote it: directly in a bare array response, or
+/// under `content` in an object.
+fn written_block_text(response: &serde_json::Value, idx: usize) -> Option<&str> {
+    let blocks = match response {
+        serde_json::Value::Array(arr) => Some(arr.as_slice()),
+        serde_json::Value::Object(obj) => obj
+            .get("content")
+            .and_then(|c| c.as_array())
+            .map(Vec::as_slice),
+        _ => None,
+    }?;
+    blocks.get(idx)?.get("text")?.as_str()
+}
+
 /// The hook's JSON reply, or `None` to leave the result as it is.
 pub fn claude_post_tool_use(input: &str) -> Option<String> {
     let proxy = CliProxy::new().ok()?;
@@ -161,6 +185,13 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
                         && keeps_every_line(&text, &compressed)
                         && write_back_read(&mut response, compressed)
                     {
+                        // Log only now that the text is in the reply, and
+                        // read it back out of the reply rather than cloning
+                        // it: the row then describes the bytes that actually
+                        // go out, for a reply the hook really sends.
+                        if let Some(written) = written_read_text(&response) {
+                            proxy.log_hook_saving(&target.label, &text, written, "read_hook");
+                        }
                         changed = true;
                     }
                 }
@@ -212,8 +243,22 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
             if saved_total / 4 >= MIN_SAVING_TOKENS {
                 let mut wrote_all = true;
                 for (idx, compressed) in compressed_blocks {
+                    // The block's own original, so each logged saving is
+                    // paired with the text that gave the bytes up.
+                    let original = texts
+                        .iter()
+                        .find(|(i, _)| *i == idx)
+                        .map(|(_, t)| t.as_str());
+                    // A block whose write-back failed logged nothing: its
+                    // saving never reached the reply.
                     if !write_back_block(&mut response, idx, compressed) {
                         wrote_all = false;
+                        continue;
+                    }
+                    if let (Some(original), Some(written)) =
+                        (original, written_block_text(&response, idx))
+                    {
+                        proxy.log_hook_saving(&target.label, original, written, "mcp_hook");
                     }
                 }
                 changed = wrote_all;
@@ -899,5 +944,120 @@ mod tests {
         assert!(!got.contains('\x1b'), "an escape survived");
         assert_eq!(text.split('\n').count(), got.split('\n').count(), "line count changed");
         println!("mcp ansi fixture: {} -> {} bytes", text.len(), got.len());
+    }
+
+    /// A Read saving reaches `sqz gain`. The lossless intercept returns
+    /// before the pipeline logs anything, so without an explicit hook row
+    /// the whole branch is invisible in the log.
+    #[test]
+    fn read_hook_saving_is_logged() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let content = ansi_lines(200);
+        let payload = read_payload("test.txt", &content, 200);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload, &proxy).is_some());
+
+        let store = proxy.engine().session_store();
+        let stats = store.compression_stats().unwrap();
+        assert_eq!(
+            stats.total_compressions, 1,
+            "the hook wrote more than one row"
+        );
+        assert!(stats.total_tokens_in > stats.total_tokens_out);
+
+        let (_, tokens_in, tokens_out, rows) = store
+            .stage_breakdown()
+            .unwrap()
+            .into_iter()
+            .find(|(stage, _, _, _)| stage == "read_hook")
+            .expect("no read_hook row in the log");
+        assert_eq!(rows, 1);
+        assert!(tokens_in > tokens_out);
+    }
+
+    /// The same, for MCP: one text block gives one `mcp_hook` row, and an
+    /// image block gives no row at all.
+    #[test]
+    fn mcp_hook_saving_is_logged() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let text = ansi_lines(200);
+        let image = serde_json::json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="},
+        });
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&text), image]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload, &proxy).is_some());
+
+        let store = proxy.engine().session_store();
+        let (_, tokens_in, tokens_out, rows) = store
+            .stage_breakdown()
+            .unwrap()
+            .into_iter()
+            .find(|(stage, _, _, _)| stage == "mcp_hook")
+            .expect("no mcp_hook row in the log");
+        assert_eq!(
+            rows, 1,
+            "one row per rewritten text block, and the image block is not one"
+        );
+        assert!(tokens_in > tokens_out);
+        assert_eq!(
+            store.compression_stats().unwrap().total_compressions,
+            1,
+            "the hook wrote more than one row"
+        );
+    }
+
+    /// Under the saving floor both branches leave the reply alone, so
+    /// neither may log a row: the model gets the original bytes and owes
+    /// no saving.
+    #[test]
+    fn payloads_under_the_floor_log_nothing() {
+        std::env::remove_var("SQZ_NO_READ_HOOK");
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+
+        // Six escapes is 60 bytes, 15 tokens: under the 16-token floor, yet
+        // still over the Read hook's 2000-char minimum.
+        let mut content = String::new();
+        for i in 0..60 {
+            if i < 6 {
+                content.push_str(&format!(
+                    "\x1b[32mline {i}: {}\x1b[0m\n",
+                    "word ".repeat(12)
+                ));
+            } else {
+                content.push_str(&format!("line {i}: {}\n", "word ".repeat(12)));
+            }
+        }
+        let read = read_payload("test.txt", &content, 60);
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&read).is_some(),
+            "Read payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&read, &proxy).is_none());
+
+        let mcp = mcp_payload(serde_json::json!([mcp_text_block("\x1b[32mok\x1b[0m\n")]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&mcp).is_some(),
+            "MCP payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&mcp, &proxy).is_none());
+
+        let store = proxy.engine().session_store();
+        assert_eq!(store.compression_stats().unwrap().total_compressions, 0);
+        assert!(store.stage_breakdown().unwrap().is_empty());
     }
 }
