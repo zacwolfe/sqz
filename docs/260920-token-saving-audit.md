@@ -791,35 +791,48 @@ the host or the protocol, not another pipeline stage.
 - The identical-change fold runs on the raw payload before the stage loop, so it fires on a real multi-file diff instead of on bodies the context folder already collapsed, and the fold's own marker lines count as changed lines (17d47d2, sqz_engine/src/pipeline.rs).
 - The verifier reads every frame marker on a line and counts one as a declared
   omission only when it ends the line, with nothing but trailing whitespace
-  after the closing bracket, names at least two frames, has real content
-  before it, and the line it came from actually carried a carriage return, so
-  a marker sitting mid-sentence no longer licenses a silent loss and a
-  hand-written `[xN frames]` with no `\r` in the source no longer licenses one
-  either (61e6ded, d6896d3, sqz_engine/src/verifier.rs). `frame_content` is a
-  hard check rather than an advisory one: the retained final frame has to
-  survive as a whole line, either on its own or as the residue before a
-  validated `[xN frames]` marker, so a content row hiding inside a longer
-  line no longer reads as retained, and a payload whose dropped frame was
-  not progress output is still rejected (61e6ded, d6896d3,
-  sqz_engine/src/verifier.rs). Tests
+  after the closing bracket, names at least two frames, has real content before
+  it, and the line it came from actually carried a carriage return. A marker in
+  the middle of a sentence, or a hand-written `[xN frames]` with no `\r` in the
+  source, no longer licenses a silent loss. **History:** `61e6ded` first
+  accepted any `[xN frames]` marker as a declared omission. That
+  hid a data-loss path: data rows separated by carriage returns collapsed
+  silently, and the verifier let it through. `ba6a9a5`'s end-of-line rule did
+  not close it. `d6896d3` closed it with the carriage-return source rule and
+  the `frame_content` check, and `49e05f1` made that check compare whole lines
+  (sqz_engine/src/verifier.rs). **Current state:** `frame_content` is a hard
+  check, not an advisory one. It splits each carriage-return line of the
+  original into frames. Every frame that does not survive as a whole line of
+  the output, either on its own or as the text before a validated `[xN frames]`
+  marker, must be progress output; otherwise the check fails and the output
+  falls back to safe mode. So a content row hidden inside a longer line no
+  longer counts as kept, and a payload that dropped a frame that was not
+  progress output is rejected. Tests
   `mid_line_frame_marker_is_not_a_declared_omission` and
   `line_ending_frame_marker_is_a_declared_omission` pin the position rule,
   `frame_marker_without_a_carriage_return_source_is_not_declared` the
-  carriage-return rule, and
-  `frame_content_accepts_real_progress_redraws` with
+  carriage-return rule, and `frame_content_accepts_real_progress_redraws` with
   `frame_content_rejects_a_dropped_content_frame`,
-  `frame_content_rejects_a_frame_hidden_inside_a_longer_line`, and
-  `frame_content_accepts_a_residue_before_its_marker` the frame-content
+  `frame_content_rejects_a_frame_hidden_inside_a_longer_line`,
+  `frame_content_accepts_a_residue_before_its_marker`, and
+  `frame_content_rejects_a_collapsed_csv_capture` (293d813) the frame-content
   check, alongside `verify_accepts_declared_carriage_return_frame_collapse`.
 - Claude Code hook matchers follow the hooks reference: a plain matcher is an exact string or a `|`/`,` list compared exactly, anything else is an unanchored case-sensitive regex, and an invalid pattern falls back to a literal compare, so `Edit` no longer matches `NotebookEdit` or `bash|READ` match `read` (8454796, sqz_engine/src/tool_hooks.rs).
 - Per-project savings are read as a signed value and clamped at zero, because a row whose compressed size exceeded the original makes a project total legitimately negative, and a listing failure is now reported instead of printing nothing (2329689, sqz_engine/src/session_store.rs, sqz/src/main.rs).
 - `command_for_hash()` compares the hash against a half-open range instead of a prefix `LIKE`, so the lookup searches the content hash index rather than scanning the log, and an uppercase prefix is folded to lowercase first (835a38c, sqz_engine/src/session_store.rs).
 - `group_key()` strips one enclosing parenthesis level and trailing background markers before parsing, so a subshell or a backgrounded command groups under the command that emitted the output (c00220f, sqz_engine/src/shell_scan.rs).
 - The trailing-run collapse decides by a shape predicate instead of a
-  digit-only difference from the previous frame, so rows that differ only in
-  a number survive, and the verifier only honors a frame marker when the
-  source line actually carried a carriage return (d6896d3,
-  sqz_engine/src/noise_run.rs, sqz_engine/src/verifier.rs).
+  digit-only difference from the previous frame, so rows that differ only in a
+  number survive, and the verifier only honors a frame marker when the source
+  line actually carried a carriage return (d6896d3,
+  sqz_engine/src/noise_run.rs, sqz_engine/src/verifier.rs). The tests that pin
+  these repro shapes are the five `*_are_not_collapsed` tests in `noise_run.rs`
+  (`legacy_csv_frames_are_not_collapsed`, `nums_csv_frames_are_not_collapsed`,
+  `login_lines_are_not_collapsed`, `messages_are_not_collapsed`, and
+  `tslog_rows_are_not_collapsed`), the tqdm and rsync collapse tests
+  (`tqdm_frames_collapse_to_the_last_frame` and
+  `rsync_frames_collapse_to_the_last_frame`), and
+  `csv_rows_joined_by_carriage_returns_survive` (293d813, 2984d59).
 - The clock-meter half of that predicate is gone: a frame no longer counts as
   progress output because it carries an `H:MM:SS` clock and three or more
   numeric fields, so a capture of meter readings joined by carriage returns
