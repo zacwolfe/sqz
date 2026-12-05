@@ -16,14 +16,18 @@
 //! `CLAUDE.md` file. Claude Code reads `CLAUDE.md` at session start,
 //! so the agent sees the instructions on every turn.
 //!
-//! The guidance block:
-//!   * recommends `sqz_read_file` / `sqz_grep` / `sqz_list_dir` MCP
-//!     tools (registered via `sqz init`'s MCP config merge) for any
-//!     file I/O larger than ~2KB or that might be repeated;
-//!   * keeps the built-in `Read` available for tiny configs and
-//!     byte-exact needs (lockfiles, signatures);
-//!   * documents the `§ref:HASH§` escape hatch so the agent doesn't
-//!     thrash on a token it can't parse.
+//! The guidance block is kept small (at or under 1000 bytes including
+//! the sentinels) because every session that loads `CLAUDE.md` pays for
+//! it:
+//!   * states the hook contract: Bash and Read are hooked automatically,
+//!     and which commands are never rewritten;
+//!   * explains every compression marker (`§ref:HASH§`,
+//!     `[N ... omitted]`, `[xN frames]`, `«A1»`);
+//!   * lists the recovery commands (`expand`, `SQZ_NO_DEDUP`,
+//!     `SQZ_NO_ABBREV`).
+//!
+//! It does not recommend the `sqz-mcp` tools: that is not part of the
+//! hook contract, and the block is the largest fixed per-session cost.
 //!
 //! Same install/uninstall semantics as
 //! `codex_integration::install_agents_md_guidance`:
@@ -76,99 +80,37 @@ pub fn claude_user_json_path() -> Option<PathBuf> {
 /// Build the markdown block that sqz appends to `CLAUDE.md`.
 ///
 /// `sqz_path` is the absolute path of the sqz binary; we use it
-/// verbatim in the markdown fence blocks so Windows backslash paths
-/// render correctly and the user can copy-paste commands unchanged.
+/// verbatim in the recovery commands so Windows backslash paths render
+/// correctly and the user can copy-paste them unchanged.
+///
+/// The block stays at or under 1000 bytes including the sentinels:
+/// every session that loads `CLAUDE.md` pays for it, so it carries only
+/// the hook contract, the marker legend, and the recovery commands.
 pub fn claude_md_guidance_block(sqz_path: &str) -> String {
     format!(
         "\
 {begin}
 
-## sqz — Context Compression (READ FIRST)
+## sqz: tool output compression
 
-sqz is installed in this project. It compresses tool output so large
-files, long logs, and verbose command output cost far fewer tokens.
-There are **two ways** sqz is wired in, and you should prefer each
-one in the situations below.
+sqz compresses tool output and hooks Bash and Read automatically.
+PreToolUse pipes each command through `sqz compress` (`set -o pipefail`);
+PostToolUse compresses output when a command was left as written.
+Background jobs, followers/servers, REPLs, and anything already sqz'd
+are never rewritten.
 
-### Preferred tools (MCP)
+Markers:
+- `§ref:HASH§`: repeat of content already delivered; `§ref:HASH:L40-80§`
+  means lines 40-80 of it.
+- `[N ... omitted]` / `[xN frames]`: skipped or repeated content.
+- `«A1»`: a repeated phrase was abbreviated; first occurrence kept.
 
-The `sqz-mcp` server is registered in this project's MCP config. It
-exposes three read-only tools that compress their output through the
-sqz pipeline:
+Recovery:
+- Shell: `{sqz_path} expand a1b2c3d4` (hash or token).
+- `SQZ_NO_DEDUP=1` before `sqz compress` for uncompressed output.
+- `SQZ_NO_ABBREV=1` or `--no-abbrev` disables abbreviation.
 
-- **`sqz_read_file`** — read a file from disk and return a compressed
-  view. **PREFER this over the built-in `Read` tool** for any file
-  larger than ~2KB or any file you might read more than once in the
-  same session, **including ranged reads** (`offset` / `limit`, same
-  meaning as the built-in Read). Repeat reads return a 13-token
-  `§ref:HASH§` reference instead of the full content; a ranged re-read
-  of a file you already have in full returns `§ref:HASH:L40-80§`,
-  meaning lines 40-80 of that content. Call `expand` on either token
-  if you need the bytes again.
-
-- **`sqz_grep`** — search files for a literal string or regex.
-  **PREFER this over the built-in `Grep`** for anything that might
-  match more than a handful of lines. Caps at 200 matches by default.
-  When the header says `truncated=true`, page with `offset=<next_offset>`
-  instead of raising `max_matches`.
-
-- **`sqz_list_dir`** — list a directory. Skips `.git`, `node_modules`,
-  `target`, `dist`, `build`, `vendor`, `__pycache__` so the output
-  stays focused. **PREFER this over `ls -la` via Bash** when you want
-  to see a project layout.
-
-- **`sqz_recall`** — full-text search over everything sqz has
-  compressed in past sessions. Use it to recover context lost to
-  compaction (an error message, a file you read yesterday).
-
-The built-in `Read`, `Grep`, `Glob` tools remain available. Use them for:
-- Tiny config files (<1KB) where compression can't help.
-- Byte-exact reads you'll hash or diff (lockfiles, signatures).
-- Globbing (sqz has no glob tool; `Glob` is still the right choice).
-
-### Bash commands (hooked automatically)
-
-When you run a shell command through the `Bash` tool, a PreToolUse hook
-gives each command in it a pipe through `sqz compress`, under
-`set -o pipefail` so exit status and `&&`/`||` behave as before. This is
-transparent: you don't need to add anything. Builtins like `cd` and
-`export` stay outside the pipes, and the permission rules you already
-have still apply, since sqz never approves a command for you.
-
-A pipeline, loop, subshell or heredoc is left as written (outside bypass
-mode its grouped form couldn't match your allow rules); when it exits 0,
-a PostToolUse hook compresses its output instead. Background jobs and
-`run_in_background` calls, followers and servers (`tail -f`,
-`npm run dev`), editors and REPLs, and anything already going through
-sqz are never rewritten.
-
-### Escape hatch — when you see a `§ref:HASH§` token
-
-If tool output contains a `§ref:a1b2c3d4§` token and you need the full
-content it points at, resolve it. Three equivalent ways:
-
-- Shell: `{sqz_path} expand a1b2c3d4` (or paste the whole token
-  `{sqz_path} expand §ref:a1b2c3d4§`).
-- MCP tool: call `expand` with `{{ \"prefix\": \"a1b2c3d4\" }}`.
-- To get uncompressed output for one command: put `SQZ_NO_DEDUP=1`
-  right before `sqz compress` (e.g. `git log | SQZ_NO_DEDUP=1 sqz compress`).
-
-If you see a `«A1»` abbreviation symbol where a SHA, path, or URL
-should be, n-gram phrase abbreviation collapsed a repeated phrase and
-kept only its first occurrence. Disable it for that command with
-`SQZ_NO_ABBREV=1` (or the `--no-abbrev` flag):
-`git log | SQZ_NO_ABBREV=1 sqz compress`.
-
-If the compressed output is actively making the task harder (looping
-on refs, small retries replacing one big read), call the `passthrough`
-MCP tool to get raw text.
-
-### When NOT to use sqz tools
-
-- Writing or editing files — use the built-in `Write`/`Edit` tools.
-  sqz has no write tools (by design; see issue #5 follow-up).
-- Running commands interactively or in watch mode.
-- Reading very small files (<1KB) where compression can't help.
+Use the built-in Write/Edit tools; sqz has no write tools.
 
 {end}
 ",
@@ -599,23 +541,44 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn guidance_block_contains_tool_recommendations() {
+    fn guidance_block_covers_hooks_markers_and_recovery() {
         let block = claude_md_guidance_block("/usr/local/bin/sqz");
         assert!(block.contains(CLAUDE_MD_BEGIN));
         assert!(block.contains(CLAUDE_MD_END));
-        // The agent must see explicit "PREFER this over Read" instructions
-        // for each of the three new MCP tools.
-        assert!(
-            block.contains("PREFER this over the built-in `Read` tool"),
-            "guidance must tell the agent when to prefer sqz_read_file"
-        );
-        assert!(block.contains("sqz_read_file"));
-        assert!(block.contains("sqz_grep"));
-        assert!(block.contains("sqz_list_dir"));
-        // Escape hatch must be documented so the agent doesn't thrash
-        // on §ref§ tokens.
-        assert!(block.contains("§ref:"));
-        assert!(block.contains("/usr/local/bin/sqz expand"));
+        // The hook contract: Bash and Read are hooked automatically.
+        assert!(block.contains("PreToolUse"));
+        assert!(block.contains("PostToolUse"));
+        assert!(block.contains("`sqz compress`"));
+        assert!(block.contains("set -o pipefail"));
+        assert!(block.contains("never rewritten"));
+        // Every marker the compressor can emit must be explained.
+        assert!(block.contains("§ref:HASH§"));
+        assert!(block.contains("§ref:HASH:L40-80§"));
+        assert!(block.contains("[N ... omitted]"));
+        assert!(block.contains("[xN frames]"));
+        assert!(block.contains("«A1»"));
+        // Recovery paths.
+        assert!(block.contains("/usr/local/bin/sqz expand a1b2c3d4"));
+        assert!(block.contains("SQZ_NO_DEDUP"));
+        assert!(block.contains("SQZ_NO_ABBREV"));
+        assert!(block.contains("--no-abbrev"));
+        // sqz has no write tools: point at the built-ins instead.
+        assert!(block.contains("Write/Edit"));
+        // The MCP preferred-tools recommendations are gone: they are not
+        // part of the hook contract and cost tokens every session.
+        assert!(!block.contains("sqz_read_file"));
+        assert!(!block.contains("sqz_grep"));
+        assert!(!block.contains("sqz_list_dir"));
+    }
+
+    #[test]
+    fn guidance_block_fits_the_byte_budget() {
+        let block = claude_md_guidance_block("/usr/local/bin/sqz");
+        let len = block.len();
+        assert!(len <= 1000, "guidance block is {len} bytes, budget is 1000");
+        let mut lines = block.lines();
+        assert_eq!(lines.next(), Some(CLAUDE_MD_BEGIN));
+        assert_eq!(lines.next_back(), Some(CLAUDE_MD_END));
     }
 
     #[test]
@@ -729,6 +692,32 @@ mod tests {
         format!(
             "{CLAUDE_MD_BEGIN}\n\n## sqz\n\n- Shell: `{sqz} expand a1b2c3d4` (or paste the whole token\n  `{sqz} expand §ref:a1b2c3d4§`).\n- To get uncompressed output for one command: prefix it with\n  `SQZ_NO_DEDUP=1` (e.g. `SQZ_NO_DEDUP=1 git log | sqz compress`).\n\n{CLAUDE_MD_END}"
         )
+    }
+
+    #[test]
+    fn refresh_replaces_the_block_and_keeps_surrounding_bytes() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("CLAUDE.md");
+        let head = "# Team\n\nPrefer small diffs.\n\n";
+        let tail = "\n\n## After\n\nKeep me.\n";
+        std::fs::write(&path, format!("{head}{}{tail}", old_block("/gone/sqz"))).unwrap();
+
+        assert!(refresh_claude_md_guidance(dir.path(), "/fallback/sqz").unwrap());
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            content.starts_with(head),
+            "text before the block must stay byte-identical"
+        );
+        assert!(
+            content.ends_with(tail),
+            "text after the block must stay byte-identical"
+        );
+        let block = claude_md_guidance_block("/fallback/sqz");
+        assert_eq!(
+            &content[head.len()..content.len() - tail.len()],
+            block.trim_end_matches('\n')
+        );
+        assert_eq!(claude_md_guidance_state(dir.path()), SteeringState::Current);
     }
 
     #[test]
