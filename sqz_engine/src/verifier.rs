@@ -1495,6 +1495,48 @@ mod tests {
     }
 
     #[test]
+    fn frame_content_rejects_a_collapsed_csv_capture() {
+        // A comma-delimited row is content, not progress display: it carries
+        // no percentage, bar, or transfer-status shape, so a collapse that
+        // folds a CSV capture down to one marked row has discarded data rows
+        // and the marker must not be trusted.
+        let greek = [
+            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota",
+            "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau",
+            "upsilon", "phi", "chi", "psi", "omega",
+        ];
+        let mut original = String::from("id,name,amount");
+        for i in 1..=59 {
+            let name = if i == 1 {
+                "alpha"
+            } else if i == 59 {
+                "omega"
+            } else {
+                greek[(i - 1) % greek.len()]
+            };
+            let amount = 10.0 + (i as f64 - 1.0) * 89.0 / 58.0;
+            original.push_str(&format!("\r{i},{name},{amount:.2}"));
+        }
+        original.push('\n');
+        // Simulate the collapsing stage: only the last frame survives, behind
+        // the validated marker it would have emitted.
+        let compressed = "59,omega,99.00 [x59 frames]";
+        let result = Verifier::verify(&original, compressed);
+        assert!(
+            result.fallback_triggered,
+            "frame_content is not advisory: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            result.checks_failed.iter().any(
+                |(k, m)| k == "frame_content" && m.starts_with("59 ") && m.contains("id,name,amount")
+            ),
+            "a collapsed CSV capture must fail frame_content naming the header: {:?}",
+            result.checks_failed
+        );
+    }
+
+    #[test]
     fn frame_content_accepts_real_progress_redraws() {
         let original = "fetch 30%\rfetch 60%\rfetch 90%\r";
         let compressed = "fetch 90% [x3 frames]";

@@ -698,4 +698,103 @@ mod tests {
         assert!(result.text.contains("[x3 frames]"), "{}", result.text);
         assert!(!result.text.contains('\r'), "{}", result.text);
     }
+
+    /// Pins the legacy CSV redraw shape: a header row plus comma-delimited
+    /// data rows joined by carriage returns. No frame is progress display, so
+    /// the capture must survive the stage byte-exact.
+    #[test]
+    fn legacy_csv_frames_are_not_collapsed() {
+        let input = "id,name,amount\r1,alpha,10.00\r2,beta,20.50\r3,gamma,30.25\r4,delta,40.75\r5,epsilon,50.00\r6,zeta,60.50\r7,eta,70.10\r8,theta,80.95\n";
+        let result = collapse_noise_runs(input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 0);
+        assert_eq!(result.text, input);
+    }
+
+    /// Pins the all-numeric CSV shape: rows of digits and commas carry no
+    /// progress marker, and digit-only differences between frames must not
+    /// license a collapse.
+    #[test]
+    fn nums_csv_frames_are_not_collapsed() {
+        let input = "1,2,3,4\r5,6,7,8\r9,10,11,12\r13,14,15,16\r17,18,19,20\r21,22,23,24\r25,26,27,28\n";
+        let result = collapse_noise_runs(input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 0);
+        assert_eq!(result.text, input);
+    }
+
+    /// Pins the login-banner shape: repeated "login:" prompt lines behind
+    /// carriage returns are content rows, never progress display.
+    #[test]
+    fn login_lines_are_not_collapsed() {
+        let input = "login: user1 on tty1\rlogin: user2 on tty2\rlogin: user3 on tty3\rlogin: user4 on tty4\rlogin: user5 on tty5\rlogin: user6 on tty6\n";
+        let result = collapse_noise_runs(input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 0);
+        assert_eq!(result.text, input);
+    }
+
+    /// Pins the kernel/syslog message shape: timestamped host messages joined
+    /// by carriage returns are content, even when several rows repeat.
+    #[test]
+    fn messages_are_not_collapsed() {
+        let input = "kernel: usb 1-1: new device\rMay 12 03:04:05 host kernel: eth0 link up\rkernel: usb 1-2: new device\rMay 12 03:04:06 host kernel: eth0 link down\rMay 12 03:04:07 host kernel: eth0 link up\rkernel: audit: auditd(1) started\n";
+        let result = collapse_noise_runs(input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 0);
+        assert_eq!(result.text, input);
+    }
+
+    /// Pins the tslog shape: five whitespace-separated clock/count fields per
+    /// row. With no `--:--:--` pair and no `0:00:` pair the rows are not
+    /// transfer status, and the capture must survive whole.
+    #[test]
+    fn tslog_rows_are_not_collapsed() {
+        let input = "00:01:17 400 7 3 90\r00:02:34 410 8 4 91\r00:03:51 420 9 5 92\r00:05:08 430 10 6 93\r00:06:25 440 11 7 94\r00:07:42 450 12 8 95\r00:08:59 460 13 9 96\r00:10:16 470 14 10 97\n";
+        let result = collapse_noise_runs(input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 0);
+        assert_eq!(result.text, input);
+    }
+
+    /// Pins the tqdm redraw shape: six percentage redraws on one line collapse
+    /// to the final frame behind a `[xN frames]` marker, with no carriage
+    /// return left behind.
+    #[test]
+    fn tqdm_frames_collapse_to_the_last_frame() {
+        let frames = [
+            "  0%|          | 0/50 [00:00<?, ?it/s]",
+            "  2%|#         | 1/50 [00:00<00:10,  4.60it/s]",
+            "  4%|##        | 2/50 [00:00<00:09,  5.10it/s]",
+            "  6%|##        | 3/50 [00:00<00:09,  5.00it/s]",
+            "  8%|###       | 4/50 [00:01<00:09,  4.90it/s]",
+            " 10%|#         | 5/50 [00:01<00:09,  4.80it/s]",
+        ];
+        let mut input = frames.join("\r");
+        input.push('\n');
+        let result = collapse_noise_runs(&input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 1);
+        // The marker names the whole trailing run, the retained last frame
+        // included, so six frames collapse behind `[x6 frames]`.
+        assert!(result.text.contains("[x6 frames]"), "{}", result.text);
+        assert!(result.text.contains(frames[5]), "{}", result.text);
+        assert!(!result.text.contains('\r'), "{}", result.text);
+    }
+
+    /// Pins the rsync redraw shape: six transfer rows with rising byte counts
+    /// and percentages collapse to the final row behind a `[xN frames]`
+    /// marker, with no carriage return left behind.
+    #[test]
+    fn rsync_frames_collapse_to_the_last_frame() {
+        let frames = [
+            "  1,234,567  10%  110.00MB/s    0:00:05",
+            "  2,469,134  20%  115.00MB/s    0:00:04",
+            "  3,703,701  30%  118.00MB/s    0:00:03",
+            "  4,938,268  40%  119.00MB/s    0:00:02",
+            "  6,172,835  45%  120.00MB/s    0:00:01",
+            "  7,407,402  50%  120.00MB/s    0:00:01",
+        ];
+        let mut input = frames.join("\r");
+        input.push('\n');
+        let result = collapse_noise_runs(&input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 1);
+        assert!(result.text.contains("[x6 frames]"), "{}", result.text);
+        assert!(result.text.contains(frames[5]), "{}", result.text);
+        assert!(!result.text.contains('\r'), "{}", result.text);
+    }
 }
