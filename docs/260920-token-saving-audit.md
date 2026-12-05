@@ -149,6 +149,8 @@ same way. A fixture not listed did not move.
 | 11 | `618cde4` | api 9139 -> 7267 |
 | 12 | `93308d2` | none of the ten; a `Read` result is file content, not command output |
 | 12b | `dbed16e` | none; a test: a settings file written by an older `init` still matches only `Bash`, so the hook never fires for a `Read` until `sqz init` refreshes the matcher |
+| 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk` |
+| 14 | `23a1324` | none of the ten; the CLAUDE.md guidance block `sqz init` writes goes 4257 -> 969 bytes, 1064 -> 242 tokens |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
 `pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
@@ -191,6 +193,11 @@ throwaway clones of `c3ab046` and the same command,
 `cargo test --locked -p sqz-cli --test quality_bench quality_gates`. The header
 pair change is a precision fix; the abbreviation exemption is what the benchmark
 was losing.
+
+Both commits exist on their branches and neither is installed on this machine,
+so no end-to-end or live-session number in this document reflects them; the
+measurements in sections 13 and 14 are a unit-test fixture and the block's own
+byte and token counts.
 
 ## What each fix does
 
@@ -439,6 +446,28 @@ the model has to see literally, so L1 and L2 dedup stay off for file content
 exactly as they do for command output. Installs that predate the fix also need
 one `sqz init` run: the PostToolUse matcher moves from `Bash` to `Bash|Read`,
 and `dbed16e` proves a stale entry is replaced rather than duplicated.
+
+### 13 MCP results are compressed inside the post hook
+
+The PostToolUse matcher is now `^(Bash|Read|mcp__.*)$`, so MCP results reach the
+hook. Each `text` content block is compressed and written back with
+`updatedToolOutput`. Only invisible bytes are removed: ANSI escapes and repeated
+progress frames. A rewrite is kept only when it saves at least 16 tokens
+(`MIN_SAVING_TOKENS`), and the hook passes `no_cache: true`.
+
+Limitations: the only measurement is the synthetic ANSI fixture above; there is
+no real-transcript measurement; JSON-shaped MCP payloads mostly do not shrink;
+and `expand` cannot resolve an MCP `§ref` because the compressed text carries no
+content hash.
+
+### 14 The CLAUDE.md guidance block fits in a quarter of the bytes
+
+The managed block `sqz init` writes into a project CLAUDE.md went from 4257 to
+969 bytes and from 1064 to 242 tokens, 77% fewer bytes, measured across the
+three installed variants (969, 981, 954 bytes).
+
+Limitations: it refreshes only when `sqz init` rewrites the block, and the
+saving is 1064 tokens once per session against a per-turn cost of zero.
 
 ## Evidence the fixes are working
 
@@ -771,7 +800,7 @@ the host or the protocol, not another pipeline stage.
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
-| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so MCP rows are attributable but their `§ref` hashes are not, and `expand` cannot resolve them to a command | S | low |
+| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so server rows are attributable but carry no `content_hash`, and `expand` cannot resolve an MCP `§ref`; the post hook's MCP rewrites take the lossless path in `sqz/src/cli_proxy.rs`, which returns before it logs, so they leave no row at all | S | low |
 
 ### Closed since this table was written
 
@@ -847,6 +876,35 @@ the host or the protocol, not another pipeline stage.
   path before running, so an operator's environment cannot change what the
   fixtures compress to, and it runs each fixture through `sqz` and fails
   unless the output matches `expected.tsv` (51910d6, scripts/audit/corpus.sh).
+
+## What a repeat-read cache would recover (260205 spike)
+
+The spike corpus is 533 jcode sessions from 2026-11-03 to 2026-12-05: 211,767
+messages, 47,914,079 tool-result tokens, 191,791,929 bytes, 7,285,465 text
+tokens, and 55,199,544 combined tool-plus-text context tokens.
+
+| Lever | Calls | Net recoverable tokens | Share of tool-result tokens |
+| --- | --- | --- | --- |
+| Identical read repeats, in session | 415 | 1,276,454 | 2.66% |
+| Identical Bash repeats, in session | 4,383 | 1,028,751 | 2.15% |
+| Cross-session identical read copies | 472 | 1,684,496 | 3.52% |
+| Total | 5,270 | 3,989,701 | 8.33% |
+
+Facts from the same corpus: a `§ref` costs about 13 tokens. The larger pool is
+path-level repeat reads at 4,714 calls and 6,887,462 tokens, which is 60.8% of
+Read tokens and 76.5% of Read calls; exact dedup captures only 1,281,849 of
+those tokens, leaving about 5.61M tokens that need delta or similar-content
+dedup. 775 of the 4,578 Bash results of 4,000 bytes or more already carry sqz
+markers, about 1,446,658 of that table's 8,363,949 tokens, 17.3%. The corpus
+contains 20,352 error results.
+
+Caveats: `scripts/audit/transcripts.py` pairs results against a global
+tool_use-id dictionary, and jcode ids collide across sessions, so roughly 1% of
+its pairs are wrong; the within-session numbers from `measure.py` are the
+primary ones. This corpus is jcode sessions rather than the Claude Code
+transcripts used elsewhere in the document, so the existing "61% of reads that
+repeat" row in "## Still open" describes a different population and these
+numbers do not contradict it.
 
 ## Untapped opportunities (261129 survey)
 
@@ -1071,3 +1129,5 @@ rows above the cap should be read as capped.
   hand-written 12,390-byte DDL corpus behind the migration paragraph. Any number
   in this document that was re-measured on `424f46a` says so explicitly and
   names the payload it was measured on.
+- The repeat-read spike corpus is 533 jcode sessions, distinct from the 230
+  Claude Code transcripts used elsewhere in this document.
