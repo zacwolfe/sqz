@@ -305,17 +305,25 @@ impl Verifier {
         // safe when the dropped frames are redraws (`is_progress_frame`). A
         // row carrying real content has to stop the walk, so a content row
         // among the dropped frames means the marker is lying about what it
-        // removed. Non-advisory: a bad marker must send the caller back to
-        // lossless rather than ship.
+        // removed. A frame counts as retained only as a whole line, on its
+        // own or as the residue before a `[xN frames]` marker; a substring
+        // hit would let a content row hide inside a longer line the collapse
+        // never emitted. Non-advisory: a bad marker must send the caller
+        // back to lossless rather than ship.
         let cr_lines: Vec<&str> = original
             .lines()
             .filter(|line| line.contains('\r'))
             .collect();
         if !cr_lines.is_empty() && carries_frame_marker(compressed) {
+            let kept_lines: Vec<&str> =
+                compressed.lines().map(|line| line.trim_end()).collect();
             let mut dropped: Vec<&str> = Vec::new();
             for line in &cr_lines {
                 for frame in line.split('\r').map(|frame| frame.trim_end()) {
-                    if frame.trim().is_empty() || compressed.contains(frame) {
+                    if frame.trim().is_empty() {
+                        continue;
+                    }
+                    if frame_kept(frame, &kept_lines) {
                         continue;
                     }
                     if !crate::noise_run::is_progress_frame(frame) {
@@ -500,6 +508,28 @@ fn has_frame_marker(text: &str) -> bool {
         from = start + 2;
     }
     false
+}
+
+/// Whether a frame from a carriage-return capture survives in the compressed
+/// text as a whole line: either on its own, or as the residue before a
+/// `[xN frames]` marker. Substring matching is deliberately not enough, since
+/// a content row hidden inside a longer line would read as retained while the
+/// collapse actually dropped it.
+fn frame_kept(frame: &str, kept_lines: &[&str]) -> bool {
+    kept_lines.iter().any(|line| {
+        if *line == frame {
+            return true;
+        }
+        if !has_frame_marker(line) {
+            return false;
+        }
+        // `has_frame_marker` only accepts a marker with an empty tail, so the
+        // validated marker is the line's last `[x` occurrence.
+        match line.rfind("[x") {
+            Some(start) => line[..start].trim_end() == frame,
+            None => false,
+        }
+    })
 }
 
 /// Whether any line of `text` carries a frame collapse marker.
@@ -1472,6 +1502,50 @@ mod tests {
         assert!(
             result.checks_passed.iter().any(|k| k == "frame_content"),
             "progress redraws must pass frame_content: {:?}",
+            result.checks_failed
+        );
+    }
+
+    #[test]
+    fn frame_content_rejects_a_frame_hidden_inside_a_longer_line() {
+        // Pins whole-line matching: "bravo frame" appears in the compressed
+        // text only inside a longer unrelated line, never as its own line.
+        // Substring matching would count that as retained and pass the check
+        // silently, so this test fails under a regression to `contains`.
+        let original = "alpha frame\rbravo frame\rcharlie frame\r";
+        let compressed = "alpha frame\ncharlie frame\nthe bravo frame hides here [x3 frames]";
+        let result = Verifier::verify(original, compressed);
+        assert!(
+            result
+                .checks_failed
+                .iter()
+                .any(|(k, m)| k == "frame_content" && m.starts_with("1 ")),
+            "a frame kept only inside a longer line must fail frame_content: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            result.fallback_triggered,
+            "frame_content is not advisory: {:?}",
+            result.checks_failed
+        );
+    }
+
+    #[test]
+    fn frame_content_accepts_a_residue_before_its_marker() {
+        // The residue ahead of a validated `[xN frames]` marker is the
+        // collapse's surviving final frame, so a data line plus one marked
+        // redraw must pass with no fallback.
+        let original = "payload report\nfetch 30%\rfetch 60%\rfetch 90%\r";
+        let compressed = "payload report\nfetch 90% [x3 frames]";
+        let result = Verifier::verify(original, compressed);
+        assert!(
+            result.checks_passed.iter().any(|k| k == "frame_content"),
+            "a marked residue line must pass frame_content: {:?}",
+            result.checks_failed
+        );
+        assert!(
+            !result.fallback_triggered,
+            "an honest collapse must not fall back: {:?}",
             result.checks_failed
         );
     }

@@ -58,11 +58,6 @@ const MIN_BAR_FILL: usize = 4;
 /// Minimum length of a dot/dash trail (`......`) to count as progress.
 const MIN_DOT_TRAIL: usize = 6;
 
-/// Minimum number of numeric tokens a line needs to count as a clock meter.
-/// A real meter carries counters, rates, and elapsed time; a prose row that
-/// happens to hold one number does not.
-const MIN_CLOCK_METER_FIELDS: usize = 3;
-
 /// Words that mean "this line is not the result, it is the wait". Deliberately
 /// excludes verbs that carry a durable noun (`Compiling foo v1.2.3` names a
 /// crate, `Downloaded` is a receipt) and every verb that can introduce a
@@ -276,9 +271,9 @@ fn is_noise_line(line: &str) -> bool {
 }
 
 /// Whether a frame is progress display rather than content: a known noise
-/// shape, a percentage readout, or a clock meter.
+/// shape or a percentage readout.
 pub(crate) fn is_progress_frame(line: &str) -> bool {
-    is_noise_line(line) || has_percentage(line) || has_clock_meter(line)
+    is_noise_line(line) || has_percentage(line)
 }
 
 /// True when the line carries an error/warning marker that must survive.
@@ -332,62 +327,6 @@ fn has_percentage(line: &str) -> bool {
         .iter()
         .enumerate()
         .any(|(index, byte)| *byte == b'%' && index > 0 && bytes[index - 1].is_ascii_digit())
-}
-
-/// A clock meter: a terminal status row carrying a clock and enough numeric
-/// fields to be a meter rather than a stray number. Comma-separated rows are
-/// data, and a row holding two letters in a row is prose, so neither is a
-/// meter.
-fn has_clock_meter(line: &str) -> bool {
-    if line.contains(',') {
-        return false;
-    }
-    let mut letters = 0usize;
-    for byte in line.as_bytes() {
-        if byte.is_ascii_alphabetic() {
-            letters += 1;
-            if letters >= 2 {
-                return false;
-            }
-        } else {
-            letters = 0;
-        }
-    }
-    count_numeric_tokens(line) >= MIN_CLOCK_METER_FIELDS && has_clock_token(line)
-}
-
-/// Count maximal runs of ASCII digits.
-fn count_numeric_tokens(line: &str) -> usize {
-    let mut tokens = 0usize;
-    let mut in_run = false;
-    for byte in line.as_bytes() {
-        if byte.is_ascii_digit() {
-            if !in_run {
-                tokens += 1;
-                in_run = true;
-            }
-        } else {
-            in_run = false;
-        }
-    }
-    tokens
-}
-
-/// Whether the line carries a clock: `--:--:--` or an `H:MM:SS`-shaped token
-/// with at least two colons.
-fn has_clock_token(line: &str) -> bool {
-    if line.contains("--:--:--") {
-        return true;
-    }
-    line.split_whitespace().any(|token| is_clock_shaped(token))
-}
-
-fn is_clock_shaped(token: &str) -> bool {
-    let fields: Vec<&str> = token.split(':').collect();
-    fields.len() >= 3
-        && fields.iter().all(|field| {
-            !field.is_empty() && field.len() <= 2 && field.bytes().all(|b| b.is_ascii_digit())
-        })
 }
 
 /// A transfer status line: curl/wget/scp print byte counts with a clock.
@@ -558,8 +497,12 @@ mod tests {
     #[test]
     fn carriage_return_redraws_keep_the_visible_frame() {
         let mut input = String::new();
+        // Two `--:--:--` columns make each redraw a transfer-status noise
+        // frame on its own merits, not via a numeric-shape heuristic.
         for frag in 0..5 {
-            input.push_str(&format!(" 25  1234   25   308    0    0   1234      {frag} --:--:--\r"));
+            input.push_str(&format!(
+                " 25  1234   25   308    0    0   1234      {frag} --:--:-- --:--:--\r"
+            ));
         }
         input.push_str("100  1234  100  1234    0    0   3210      0  0:00:01  0:00:01\n");
         for _ in 0..8 {
@@ -573,6 +516,36 @@ mod tests {
             result.text
         );
         assert!(result.text.contains("[x6 frames]"), "{}", result.text);
+        assert!(!result.text.contains('\r'));
+    }
+
+    #[test]
+    fn clock_shaped_meter_frames_are_not_collapsed() {
+        let input = "00:01:17 400 7 3 90\r00:02:34 410 8 4 91\r00:03:51 420 9 5 92\n";
+        let result = collapse_noise_runs(input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 0);
+        assert_eq!(result.text, input);
+    }
+
+    #[test]
+    fn a_meter_row_stops_the_run_and_survives() {
+        let mut input = String::new();
+        for pct in [10, 20, 30] {
+            input.push_str(&format!("fetch {pct}% of 1530 MB\r"));
+        }
+        input.push_str("00:05:30 400 7 3 90\r");
+        for pct in [50, 60, 70, 80, 90, 100] {
+            input.push_str(&format!("fetch {pct}% of 1530 MB\r"));
+        }
+        input.push('\n');
+        let result = collapse_noise_runs(&input, 4).expect("stage runs");
+        assert_eq!(result.frames_collapsed, 1);
+        assert!(result.text.contains("[x6 frames]"), "{}", result.text);
+        assert!(
+            result.text.contains("00:05:30 400 7 3 90\n"),
+            "{}",
+            result.text
+        );
         assert!(!result.text.contains('\r'));
     }
 
