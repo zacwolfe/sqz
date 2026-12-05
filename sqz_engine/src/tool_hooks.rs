@@ -1626,11 +1626,17 @@ fn sqz_hook_entries(sqz_path: &str) -> [(&'static str, serde_json::Value, &'stat
         (
             "PostToolUse",
             serde_json::json!({
-                "matcher": "Bash|Read",
+                // Anchored regex: `Bash` and `Read` by name, plus every
+                // MCP tool (`mcp__<server>__<tool>`). The pipe-only form
+                // `Bash|Read` cannot express the `mcp__` prefix, and an
+                // unanchored `mcp__.*` would also match a hypothetical
+                // tool merely containing that substring.
+                "matcher": "^(Bash|Read|mcp__.*)$",
                 // Bash results are shrunk in place; Read results are
                 // shrunk only in `file.content`, which is why the matcher
                 // names Read explicitly (issue: big Read results were the
-                // largest untouched token sink).
+                // largest untouched token sink); MCP results are shrunk
+                // losslessly inside their `type:"text"` content blocks.
                 "hooks": [{ "type": "command", "command": format!("{sqz_path} hook claude-post") }]
             }),
             "hook claude-post",
@@ -2150,16 +2156,19 @@ pub fn matcher_names_tool(matcher: &str, tool: &str) -> bool {
 /// The `(event, tool)` pairs sqz's hook entries must name but the file's
 /// own entries do not, as `"Event Tool"` strings.
 ///
-/// An install from before the `Read` was added to PostToolUse's
-/// `"Bash|Read"` still compresses Bash output but never compresses a file
-/// read, and the read path is where most of the savings come from. A file
-/// that cannot be read or parsed reports nothing rather than guessing.
+/// An install from before the `Read` was added to PostToolUse's matcher
+/// still compresses Bash output but never compresses a file read, and an
+/// install from before `mcp__` joined the matcher never compresses an MCP
+/// result. Both gaps are reported so `sqz init` or `doctor --fix` upgrades
+/// the entry. A file that cannot be read or parsed reports nothing rather
+/// than guessing.
 pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
-    const REQUIRED: [(&str, &str, &str); 4] = [
+    const REQUIRED: [(&str, &str, &str); 5] = [
         ("PreToolUse", "hook claude", "Bash"),
         ("PreToolUse", "hook claude", "PowerShell"),
         ("PostToolUse", "hook claude-post", "Bash"),
         ("PostToolUse", "hook claude-post", "Read"),
+        ("PostToolUse", "hook claude-post", "mcp__sqz__read_file"),
     ];
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -2633,14 +2642,21 @@ pub enum PostToolUseBody {
     Shell,
     /// A Read result: the file text at `file.content`.
     ReadFile,
+    /// An MCP result: only the `type:"text"` content blocks of the
+    /// response's `content` array (or of a bare content-block array).
+    /// Every other block and every key outside `content` stays
+    /// byte-identical.
+    McpText,
 }
 
 /// A successful tool result the Claude Code PostToolUse hook may shrink.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostToolUseTarget {
-    /// The tool's result object. A replacement must keep its shape, so
-    /// only `stdout`/`stderr` (Bash) or `file.content` (Read) may change.
-    pub response: serde_json::Map<String, serde_json::Value>,
+    /// The tool's result as Claude Code sent it: an object for Bash and
+    /// Read, an object or a bare content-block array for MCP. A replacement
+    /// must keep its shape, so only `stdout`/`stderr` (Bash), `file.content`
+    /// (Read) or `content[].text` (MCP) may change.
+    pub response: serde_json::Value,
     /// The stats and formatter label for its output.
     pub label: String,
     /// The part of `response` that holds the text to shrink.
@@ -2648,9 +2664,9 @@ pub struct PostToolUseTarget {
 }
 
 /// Decide whether a Claude Code PostToolUse payload is worth compressing:
-/// a Bash call the PreToolUse hook didn't already pipe through sqz, or a
-/// Read of a file large enough that a smaller result still helps, with
-/// text output. Claude Code only runs
+/// a Bash call the PreToolUse hook didn't already pipe through sqz, a
+/// Read of a file large enough that a smaller result still helps, or an
+/// MCP result carrying `type:"text"` content blocks. Claude Code only runs
 /// PostToolUse after a tool succeeds; a failure can't replace output.
 pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     let parsed: serde_json::Value = serde_json::from_str(input).ok()?;
@@ -2659,8 +2675,15 @@ pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     {
         return None;
     }
+    let tool_name = parsed.get("tool_name").and_then(|v| v.as_str())?;
+    // MCP results come in two shapes, so they are dispatched before the
+    // object gate below: an object whose `content` is an array, or a bare
+    // content-block array.
+    if tool_name.starts_with("mcp__") {
+        return mcp_post_tool_use_target(&parsed, parsed.get("tool_response")?.clone());
+    }
     let response = parsed.get("tool_response")?.as_object()?.clone();
-    match parsed.get("tool_name").and_then(|v| v.as_str())? {
+    match tool_name {
         "Bash" => bash_post_tool_use_target(&parsed, response),
         "Read" => read_post_tool_use_target(response),
         _ => None,
@@ -2686,7 +2709,7 @@ fn bash_post_tool_use_target(
         return None;
     }
     Some(PostToolUseTarget {
-        response,
+        response: response.into(),
         label: post_tool_use_label(command),
         body: PostToolUseBody::Shell,
     })
@@ -2721,9 +2744,67 @@ fn read_post_tool_use_target(
         return None;
     }
     Some(PostToolUseTarget {
-        response: response.clone(),
+        response: response.clone().into(),
         label: format!("cat {path}"),
         body: PostToolUseBody::ReadFile,
+    })
+}
+
+/// `SQZ_NO_MCP_HOOK=1` (or `true`) stops the hook from touching MCP
+/// results and leaves them exactly as the MCP server produced them.
+fn mcp_hook_disabled() -> bool {
+    read_hook_disabled(std::env::var("SQZ_NO_MCP_HOOK").ok().as_deref())
+}
+
+/// An MCP result worth replacing: it carries `type:"text"` content blocks
+/// to shrink, and none of the refusals below apply. Claude Code runs
+/// PostToolUse after a tool succeeds, but an MCP server can still report
+/// a failure inside a 200 result (`isError`, or a bare error string), and
+/// that text is the model's signal to act on, not filler to compress.
+fn mcp_post_tool_use_target(
+    parsed: &serde_json::Value,
+    response: serde_json::Value,
+) -> Option<PostToolUseTarget> {
+    let tool_name = parsed.get("tool_name").and_then(|v| v.as_str())?;
+    // sqz's own MCP server serves refs that are already compressed; and
+    // every `mcp__sqz__*` tool is served by it. Re-running the hook over
+    // its own output is at best a no-op.
+    if tool_name.starts_with("mcp__sqz__")
+        || parsed.pointer("/mcp_server/name").and_then(|v| v.as_str()) == Some("sqz")
+    {
+        return None;
+    }
+    if mcp_hook_disabled() {
+        return None;
+    }
+    match &response {
+        // A failure: the server's error message, not tool output.
+        serde_json::Value::String(_) => return None,
+        serde_json::Value::Object(obj) => {
+            if obj.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    // Exactly two shapes are accepted: an object whose `content` is an
+    // array of content blocks, or a bare array of content blocks. Any
+    // other shape is not one sqz knows how to rewrite without changing
+    // its meaning, so the result is left alone.
+    match &response {
+        serde_json::Value::Object(obj) => {
+            obj.get("content")?.as_array()?;
+        }
+        serde_json::Value::Array(_) => {}
+        _ => return None,
+    }
+    Some(PostToolUseTarget {
+        // The label is the tool name itself: an MCP result has no command
+        // or file path to derive a formatter label from, and the proxy
+        // only uses the label for stats and formatter lookup.
+        label: tool_name.to_string(),
+        response,
+        body: PostToolUseBody::McpText,
     })
 }
 
@@ -5043,7 +5124,7 @@ mod issue_11_tool_filter_tests {
     }
 
     #[test]
-    fn claude_settings_missing_matchers_reports_the_read_gap() {
+    fn claude_settings_missing_matchers_reports_the_read_and_mcp_gaps() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let settings = serde_json::json!({
@@ -5067,7 +5148,10 @@ mod issue_11_tool_filter_tests {
         std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(
             claude_settings_missing_matchers(&path),
-            vec!["PostToolUse Read".to_string()]
+            vec![
+                "PostToolUse Read".to_string(),
+                "PostToolUse mcp__sqz__read_file".to_string(),
+            ]
         );
     }
 
@@ -5085,7 +5169,7 @@ mod issue_11_tool_filter_tests {
                     }]
                 }],
                 "PostToolUse": [{
-                    "matcher": "Bash|Read",
+                    "matcher": "^(Bash|Read|mcp__.*)$",
                     "hooks": [{
                         "type": "command",
                         "command": "/usr/local/bin/sqz hook claude-post"
@@ -5210,7 +5294,7 @@ mod ci_hook_tests {
             serde_json::json!(["Bash(npm test)", "Bash(set -o pipefail)", "Bash(sqz compress --cmd *)"])
         );
         assert_eq!(v["permissions"]["deny"], serde_json::json!(["Bash(rm *)"]));
-        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Bash|Read");
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "^(Bash|Read|mcp__.*)$");
         assert_eq!(
             v["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
             "/usr/local/bin/sqz hook claude-post"
@@ -5305,7 +5389,7 @@ mod ci_hook_tests {
         let merged = read_json(&path);
         let post = merged["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(post.len(), 1, "the stale entry is replaced, not duplicated: {merged}");
-        assert_eq!(post[0]["matcher"], "Bash|Read");
+        assert_eq!(post[0]["matcher"], "^(Bash|Read|mcp__.*)$");
         assert_eq!(post[0]["hooks"][0]["command"], "/usr/bin/sqz hook claude-post");
     }
 
@@ -5346,7 +5430,7 @@ mod ci_hook_tests {
         let ok = serde_json::json!({"stdout": "out", "stderr": "", "interrupted": false, "isImage": false});
         let t = claude_post_tool_use_target(&post("cargo test | tail -5", ok.clone())).unwrap();
         assert_eq!(t.label, "sh: cargo test | tail -5");
-        assert_eq!(serde_json::Value::Object(t.response), ok);
+        assert_eq!(t.response, ok);
         // One command with output: its formatter can run.
         let t = claude_post_tool_use_target(&post("cd a && cargo test", ok.clone())).unwrap();
         assert_eq!(t.label, "cargo test");
@@ -5420,6 +5504,132 @@ mod ci_hook_tests {
         assert_eq!(claude_post_tool_use_target(&no_file), None);
     }
 
+    // `claude_post_tool_use_target` reads `SQZ_NO_MCP_HOOK`, and env vars
+    // are process-wide, so every MCP test here takes the same lock and
+    // states the var explicitly instead of trusting the environment.
+    static MCP_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_mcp_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+        let _lock = MCP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match value {
+            Some(v) => std::env::set_var("SQZ_NO_MCP_HOOK", v),
+            None => std::env::remove_var("SQZ_NO_MCP_HOOK"),
+        }
+        let out = f();
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        out
+    }
+
+    fn mcp_post(tool: &str, response: serde_json::Value) -> String {
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": {"query": "x"},
+            "tool_response": response,
+        })
+        .to_string()
+    }
+
+    fn text_block(text: &str) -> serde_json::Value {
+        serde_json::json!({"type": "text", "text": text})
+    }
+
+    #[test]
+    fn post_tool_use_picks_mcp_results_with_text_blocks() {
+        with_mcp_env(None, || {
+            // The MCP shape: an object whose `content` is an array.
+            let payload =
+                serde_json::json!({"content": [text_block("file content")], "isError": false});
+            let t = claude_post_tool_use_target(
+                &mcp_post("mcp__github__search_code", payload.clone()),
+            )
+            .unwrap();
+            assert_eq!(t.body, PostToolUseBody::McpText);
+            assert_eq!(t.label, "mcp__github__search_code");
+            assert_eq!(t.response, payload, "the response must carry through unchanged");
+
+            // A bare content-block array is accepted too.
+            let t = claude_post_tool_use_target(&mcp_post(
+                "mcp__github__search_code",
+                serde_json::json!([text_block("x")]),
+            ))
+            .unwrap();
+            assert_eq!(t.body, PostToolUseBody::McpText);
+
+            // Refusals: a server-reported failure, a bare error string,
+            // sqz's own MCP server, and shapes sqz cannot rewrite
+            // without changing their meaning.
+            let err = serde_json::json!({"content": [text_block("boom")], "isError": true});
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post("mcp__github__search_code", err)),
+                None
+            );
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__github__search_code",
+                    serde_json::json!("boom"),
+                )),
+                None
+            );
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__sqz__read_file",
+                    serde_json::json!({"content": [text_block("x")]}),
+                )),
+                None
+            );
+            let mut sqz_server = serde_json::json!({
+                "mcp_server": {"name": "sqz"},
+                "hook_event_name": "PostToolUse",
+                "tool_name": "mcp__github__search_code",
+                "tool_input": {"query": "x"},
+                "tool_response": {"content": [text_block("x")]},
+            });
+            assert_eq!(
+                claude_post_tool_use_target(&sqz_server.to_string()),
+                None
+            );
+            // `content` that is not an array, and an object with no
+            // `content` at all, are left alone.
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__github__search_code",
+                    serde_json::json!({"content": "x"}),
+                )),
+                None
+            );
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__github__search_code",
+                    serde_json::json!({"structuredContent": {"x": 1}}),
+                )),
+                None
+            );
+            sqz_server["hook_event_name"] = serde_json::json!("PreToolUse");
+            assert_eq!(
+                claude_post_tool_use_target(&sqz_server.to_string()),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn mcp_hook_kill_switch_stops_the_target() {
+        let payload = serde_json::json!({"content": [text_block(&"x".repeat(5_000))]});
+        for value in ["1", "true", "TRUE"] {
+            assert_eq!(
+                with_mcp_env(Some(value), || {
+                    claude_post_tool_use_target(&mcp_post("mcp__github__search_code", payload.clone()))
+                }),
+                None,
+                "SQZ_NO_MCP_HOOK={value} must leave MCP results untouched"
+            );
+        }
+        assert!(with_mcp_env(Some("0"), || {
+            claude_post_tool_use_target(&mcp_post("mcp__github__search_code", payload)).is_some()
+        }));
+    }
+
     #[test]
     fn read_hook_kill_switch_parses_truthy_values() {
         assert!(read_hook_disabled(Some("1")));
@@ -5430,14 +5640,23 @@ mod ci_hook_tests {
     }
 
     #[test]
-    fn installed_post_tool_use_matcher_covers_read() {
+    fn installed_post_tool_use_matcher_covers_read_and_mcp() {
         let parsed: serde_json::Value =
             serde_json::from_str(&claude_settings_content("/usr/bin/sqz")).unwrap();
         let post = parsed["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(post.len(), 1);
-        assert_eq!(post[0]["matcher"].as_str().unwrap(), "Bash|Read");
+        let matcher = post[0]["matcher"].as_str().unwrap();
+        assert_eq!(matcher, "^(Bash|Read|mcp__.*)$");
         let command = post[0]["hooks"][0]["command"].as_str().unwrap();
         assert!(command.contains("hook claude-post"), "got: {command}");
+        // The installed matcher covers the three tool families sqz
+        // compresses, and nothing it should leave alone.
+        for tool in ["Bash", "Read", "mcp__sqz__read_file", "mcp__github__search"] {
+            assert!(matcher_names_tool(matcher, tool), "{matcher} must cover {tool}");
+        }
+        for tool in ["BashOutput", "Grep", "Edit", "mcp", "NotebookEdit"] {
+            assert!(!matcher_names_tool(matcher, tool), "{matcher} must not cover {tool}");
+        }
     }
 
     #[test]
