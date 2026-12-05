@@ -317,21 +317,25 @@ Only a *trailing* run of redraw frames is collapsed, so any frames before that
 run are still emitted on their own lines. A frame joins the trailing run only
 while it satisfies the progress predicate: the line is a known noise shape (a
 bar, transfer status, dot trail, spinner frame, or progress-verb line), or
-carries a percentage readout or a clock meter, which means no comma, no run
-of two or more consecutive letters, at least three numeric tokens, and a clock
-token such as `--:--:--` or `H:MM:SS`. Comparing a frame to its predecessor no
-longer decides anything: a frame that differs only in digits no longer
-collapses on that basis alone, because a data row is not a redraw, and the old
-digit rule made rows that differed only in a number look like redraws of one
-row, so the collapse dropped the middle rows (d6896d3). A letterless frame is
-kept unless it is shaped like a meter or carries a progress marker. The run
-needs at least three frames, everything before the run is emitted verbatim,
-and the last frame is kept with a count marker. Tests
+carries a percentage readout. A clock and three or more numbers is a meter
+reading rather than a redraw, so it no longer joins the run and a capture of
+such rows survives whole. Comparing a frame to its predecessor no longer
+decides anything: a frame that differs only in digits no longer collapses on
+that basis alone, because a data row is not a redraw, and the old digit rule
+made rows that differed only in a number look like redraws of one row, so the
+collapse dropped the middle rows (d6896d3). A letterless frame is kept unless
+it is a known noise shape or carries a percentage readout. The run needs at
+least three frames, everything before the run is emitted verbatim, and the
+last frame is kept with a count marker. Tests
 `carriage_return_redraws_keep_the_visible_frame`,
 `digit_only_differences_collapse_in_the_trailing_run`,
 `progress_frames_before_final_content_are_left_alone`,
 `content_frame_before_redraws_survives`,
-`letterless_frames_without_progress_markers_survive`, and
+`letterless_frames_without_progress_markers_survive`,
+`clock_shaped_meter_frames_are_not_collapsed`,
+`a_meter_row_stops_the_run_and_survives`,
+`meter_capture_passes_through_untouched`,
+`meter_row_survives_among_percentage_frames`, and
 `letterless_frame_before_noise_run_survives` pin these behaviors.
 
 ### 11 The cap shrinks arrays instead of slicing machine-readable text
@@ -787,16 +791,21 @@ the host or the protocol, not another pipeline stage.
   a marker sitting mid-sentence no longer licenses a silent loss and a
   hand-written `[xN frames]` with no `\r` in the source no longer licenses one
   either (61e6ded, d6896d3, sqz_engine/src/verifier.rs). `frame_content` is a
-  hard check rather than an advisory one: it requires the retained final
-  frame's content to survive and rejects a payload whose dropped frame was not
-  progress output. Tests
+  hard check rather than an advisory one: the retained final frame has to
+  survive as a whole line, either on its own or as the residue before a
+  validated `[xN frames]` marker, so a content row hiding inside a longer
+  line no longer reads as retained, and a payload whose dropped frame was
+  not progress output is still rejected (61e6ded, d6896d3,
+  sqz_engine/src/verifier.rs). Tests
   `mid_line_frame_marker_is_not_a_declared_omission` and
   `line_ending_frame_marker_is_a_declared_omission` pin the position rule,
   `frame_marker_without_a_carriage_return_source_is_not_declared` the
   carriage-return rule, and
   `frame_content_accepts_real_progress_redraws` with
-  `frame_content_rejects_a_dropped_content_frame` the frame-content check,
-  alongside `verify_accepts_declared_carriage_return_frame_collapse`.
+  `frame_content_rejects_a_dropped_content_frame`,
+  `frame_content_rejects_a_frame_hidden_inside_a_longer_line`, and
+  `frame_content_accepts_a_residue_before_its_marker` the frame-content
+  check, alongside `verify_accepts_declared_carriage_return_frame_collapse`.
 - Claude Code hook matchers follow the hooks reference: a plain matcher is an exact string or a `|`/`,` list compared exactly, anything else is an unanchored case-sensitive regex, and an invalid pattern falls back to a literal compare, so `Edit` no longer matches `NotebookEdit` or `bash|READ` match `read` (8454796, sqz_engine/src/tool_hooks.rs).
 - Per-project savings are read as a signed value and clamped at zero, because a row whose compressed size exceeded the original makes a project total legitimately negative, and a listing failure is now reported instead of printing nothing (2329689, sqz_engine/src/session_store.rs, sqz/src/main.rs).
 - `command_for_hash()` compares the hash against a half-open range instead of a prefix `LIKE`, so the lookup searches the content hash index rather than scanning the log, and an uppercase prefix is folded to lowercase first (835a38c, sqz_engine/src/session_store.rs).
@@ -806,6 +815,12 @@ the host or the protocol, not another pipeline stage.
   a number survive, and the verifier only honors a frame marker when the
   source line actually carried a carriage return (d6896d3,
   sqz_engine/src/noise_run.rs, sqz_engine/src/verifier.rs).
+- The clock-meter half of that predicate is gone: a frame no longer counts as
+  progress output because it carries an `H:MM:SS` clock and three or more
+  numeric fields, so a capture of meter readings joined by carriage returns
+  survives whole instead of collapsing to its last row, and the verifier now
+  demands whole-line survival for that frame (sqz_engine/src/noise_run.rs,
+  sqz_engine/src/verifier.rs).
 - The identical-row fold refuses rows that carry a comma or tab anywhere, or a
   semicolon that is not merely line-terminating, because those mark delimited
   record fields that a whitespace-token comparison cannot see (e234b6f,
