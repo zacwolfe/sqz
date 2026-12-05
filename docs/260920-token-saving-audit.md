@@ -195,7 +195,9 @@ pair change is a precision fix; the abbreviation exemption is what the benchmark
 was losing.
 
 Both commits exist on their branches and neither is installed on this machine,
-so no number anywhere in this document measures their effect.
+so no end-to-end or live-session number in this document reflects them; the
+measurements in sections 13 and 14 are a unit-test fixture and the block's own
+byte and token counts.
 
 ## What each fix does
 
