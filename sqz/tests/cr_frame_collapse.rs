@@ -135,22 +135,11 @@ fn meter_row_survives_among_percentage_frames() {
 /// collapse may fire and no frame marker may appear.
 #[test]
 fn csv_rows_joined_by_carriage_returns_survive() {
-    let greek = [
-        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota",
-        "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigma", "tau",
-        "upsilon", "phi", "chi", "psi", "omega",
-    ];
+    // The R6 `lf.csv` row shape: every row differs from the last only in its
+    // digits, the shape the deleted collapse rules folded away.
     let mut input = String::from("id,name,amount");
     for i in 1..=59 {
-        let name = if i == 1 {
-            "alpha"
-        } else if i == 59 {
-            "omega"
-        } else {
-            greek[(i - 1) % greek.len()]
-        };
-        let amount = 10.0 + (i as f64 - 1.0) * 89.0 / 58.0;
-        input.push_str(&format!("\r{i},{name},{amount:.2}"));
+        input.push_str(&format!("\r{i},customer_{i},{}.50", i * 3));
     }
     input.push('\n');
     let o = run_with_stdin(&["compress", "--no-cache"], &input);

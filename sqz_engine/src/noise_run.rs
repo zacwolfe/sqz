@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn digit_only_differences_collapse_in_the_trailing_run() {
+    fn digit_only_differences_do_not_collapse_the_trailing_run() {
         // Digit-only differences are no longer enough on their own: a frame
         // joins the trailing run only when it is progress output, so prose
         // rows separated by carriage returns survive untouched.
@@ -700,11 +700,13 @@ mod tests {
     }
 
     /// Pins the legacy CSV redraw shape: a header row plus comma-delimited
-    /// data rows joined by carriage returns. No frame is progress display, so
-    /// the capture must survive the stage byte-exact.
+    /// data rows joined by carriage returns. The rows differ only in their
+    /// digits, which is the shape the deleted digit-only rule collapsed, and
+    /// no frame is progress display, so the capture must survive the stage
+    /// byte-exact.
     #[test]
     fn legacy_csv_frames_are_not_collapsed() {
-        let input = "id,name,amount\r1,alpha,10.00\r2,beta,20.50\r3,gamma,30.25\r4,delta,40.75\r5,epsilon,50.00\r6,zeta,60.50\r7,eta,70.10\r8,theta,80.95\n";
+        let input = "id,name,amount\r1,customer_1,220.79\r2,customer_2,861.84\r3,customer_3,786.63\r4,customer_4,329.31\r5,customer_5,545.40\r6,customer_6,504.09\r7,customer_7,685.78\r8,customer_8,809.06\r9,customer_9,184.38\n";
         let result = collapse_noise_runs(input, 4).expect("stage runs");
         assert_eq!(result.frames_collapsed, 0);
         assert_eq!(result.text, input);
@@ -741,12 +743,12 @@ mod tests {
         assert_eq!(result.text, input);
     }
 
-    /// Pins the tslog shape: five whitespace-separated clock/count fields per
-    /// row. With no `--:--:--` pair and no `0:00:` pair the rows are not
-    /// transfer status, and the capture must survive whole.
+    /// Pins the tslog shape: clock-and-count rows that differ only in their
+    /// digits, the shape both deleted rules collapsed, so the capture must
+    /// survive whole.
     #[test]
     fn tslog_rows_are_not_collapsed() {
-        let input = "00:01:17 400 7 3 90\r00:02:34 410 8 4 91\r00:03:51 420 9 5 92\r00:05:08 430 10 6 93\r00:06:25 440 11 7 94\r00:07:42 450 12 8 95\r00:08:59 460 13 9 96\r00:10:16 470 14 10 97\n";
+        let input = "00:00:01 42 17 1\r00:00:02 42 17 2\r00:00:03 42 17 3\r00:00:04 42 17 4\r00:00:05 42 17 5\r00:00:06 42 17 6\r00:00:07 42 17 7\r00:00:08 42 17 8\r00:00:09 42 17 9\r00:00:10 42 17 10\n";
         let result = collapse_noise_runs(input, 4).expect("stage runs");
         assert_eq!(result.frames_collapsed, 0);
         assert_eq!(result.text, input);
