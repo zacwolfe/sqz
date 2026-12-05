@@ -365,11 +365,13 @@ fn read_dedup_enabled(value: Option<&str>) -> bool {
     v == "1" || v.eq_ignore_ascii_case("true")
 }
 
-/// One Read's dedup identity: conversation, agent, file, and the window
-/// of the file the Read asked for. The savings round 3 T3 repeat-read
-/// spike found the same files re-read within one conversation, so
-/// content equality is checked by hash under this key, never assumed
-/// from the key alone.
+/// One Read's dedup identity. `session_id` scopes it to a conversation.
+/// `agent_id` is in the key because a subagent's hook input carries its
+/// parent's `session_id` but not its parent's context: keyed on session
+/// alone, a subagent's first Read of a file the parent had read came back
+/// as a stub, and the subagent could not see the file. `offset` and
+/// `limit` are in the key because a window is not a repeat of the whole
+/// file. Content equality is checked by hash under this key.
 #[derive(Debug, PartialEq)]
 struct ReadDedupKey {
     session_id: String,
@@ -1208,8 +1210,11 @@ mod tests {
     // ── Read dedup (SQZ_READ_DEDUP, opt-in) ─────────────────────────────
 
     /// A Read payload carrying the fields read dedup keys on: the
-    /// conversation, the agent, and the file window the Read asked for.
-    /// `None` omits the field, so a test can leave a key unparseable.
+    /// conversation, the agent, and the file window the Read asked for,
+    /// plus the top-level keys a real Claude Code PostToolUse input
+    /// carries. `None` omits the field, so a test can leave a key
+    /// unparseable; an `agent_id` also brings the subagent's
+    /// `agent_type`.
     fn dedup_read_payload(
         session_id: Option<&str>,
         agent_id: Option<&str>,
@@ -1219,6 +1224,12 @@ mod tests {
         let mut payload = serde_json::json!({
             "hook_event_name": "PostToolUse",
             "tool_name": "Read",
+            "cwd": "/repo",
+            "duration_ms": 1234,
+            "permission_mode": "default",
+            "prompt_id": "prompt-1",
+            "tool_use_id": "toolu_01ABC123",
+            "transcript_path": "/repo/transcripts/sess-1.jsonl",
             "tool_input": {"file_path": path},
             "tool_response": {
                 "type": "text",
@@ -1233,6 +1244,7 @@ mod tests {
         });
         if let Some(agent) = agent_id {
             payload["agent_id"] = serde_json::Value::String(agent.to_string());
+            payload["agent_type"] = serde_json::Value::String("general-purpose".to_string());
         }
         if let Some(session) = session_id {
             payload["session_id"] = serde_json::Value::String(session.to_string());
@@ -1473,28 +1485,30 @@ mod tests {
         let reply = claude_post_tool_use_with(&payload, &proxy, true)
             .expect("second read should be stubbed");
 
+        // The exact stub the hook must send, written from the path, the
+        // line count and the first 12 hex digits of the content hash.
+        let sha = sqz_engine::CacheManager::sha256_hex(content.as_bytes());
+        let stub = format!(
+            "[sqz] /repo/a.txt is unchanged since your last Read of it in \
+             this conversation (60 lines, sha256 {}). Its text is above. \
+             To see it again, Read it again.",
+            &sha[..12]
+        );
+        // The expected reply is the input's own tool_response with only
+        // file.content swapped for the stub, compared as one whole value.
+        let mut expected: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        expected["tool_response"]["file"]["content"] = serde_json::Value::String(stub);
         let stubbed: serde_json::Value = serde_json::from_str(&reply).unwrap();
-        let original: serde_json::Value = serde_json::from_str(&payload).unwrap();
-        let out = &stubbed["hookSpecificOutput"];
-        assert_eq!(out["hookEventName"], serde_json::json!("PostToolUse"));
-        let stub_file = &out["updatedToolOutput"]["file"];
-        let orig_file = &original["tool_response"]["file"];
-        assert_eq!(out["updatedToolOutput"]["type"], serde_json::json!("text"));
-        for key in ["filePath", "numLines", "startLine", "totalLines"] {
-            assert_eq!(
-                stub_file[key],
-                orig_file[key],
-                "{key} changed in the stub reply"
-            );
-        }
-        let stub_text = stub_file["content"].as_str().expect("stub content");
-        assert_ne!(stub_text, content);
-        let sha12 = sqz_engine::CacheManager::sha256_hex(content.as_bytes());
-        assert!(stub_text
-            .starts_with("[sqz] /repo/a.txt is unchanged since your last Read"));
-        let window = format!("(60 lines, sha256 {})", &sha12[..12]);
-        assert!(stub_text.contains(&window), "stub missing {window}");
-        assert!(stub_text.ends_with("To see it again, Read it again."));
+        assert_eq!(
+            stubbed["hookSpecificOutput"]["hookEventName"],
+            serde_json::json!("PostToolUse")
+        );
+        assert_eq!(
+            stubbed["hookSpecificOutput"]["updatedToolOutput"],
+            expected["tool_response"],
+            "the stub reply must be the input's tool_response with only \
+             file.content replaced"
+        );
     }
 
     /// Only the stub writes a log row, and it claims a real saving: the
