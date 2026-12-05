@@ -37,6 +37,10 @@ fn sandboxed<'a>(cmd: &'a mut Command, home: &std::path::Path) -> &'a mut Comman
         .env("CODEX_HOME", home.join(".codex"))
         .env("COPILOT_HOME", home.join(".copilot"))
         .env("SQZ_DB_PATH", home.join("sessions.db"))
+        // Tests capture stderr in a pipe, which sqz treats as an agent
+        // context and silences banners in. Force them on so assertions about
+        // status output remain meaningful.
+        .env("SQZ_QUIET", "0")
 }
 
 fn run(args: &[&str]) -> Output {
@@ -77,6 +81,7 @@ fn run_with_db(db: &std::path::Path, args: &[&str], stdin: Option<&str>) -> Outp
         .env_remove("SQZ_NO_DEDUP")
         .env_remove("SQZ_NO_ABBREV")
         .env_remove("SQZ_LOSSLESS")
+        .env("SQZ_QUIET", "0")
         .current_dir(workspace_root())
         .stdin(if stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped())
@@ -397,6 +402,28 @@ fn test_compress_ansi_stripped() {
     assert!(!out.contains("\x1b["), "ANSI codes should be stripped: {out}");
 }
 
+#[test]
+fn test_identical_diff_hunks_fold_in_cli_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("sqz.db");
+    let fixture = workspace_root().join("tests/fixtures/corpus/git_diff_multi.txt");
+    let input = std::fs::read_to_string(&fixture).expect("read git_diff_multi.txt");
+
+    let o = run_with_db(&db, &["compress", "--no-cache"], Some(&input));
+    assert!(o.status.success(), "compress failed: {}", stderr(&o));
+    let out = stdout(&o);
+
+    assert_eq!(out.matches("[identical change:").count(), 1, "no fold marker");
+    assert!(out.contains("3 files carry it"), "wrong group size in marker");
+    assert!(out.contains("  a/src/summary.rs b/src/summary.rs @@"), "summary.rs reference line missing");
+    assert!(out.contains("  a/src/totals.rs b/src/totals.rs @@"), "totals.rs reference line missing");
+    assert!(out.contains("diff --git a/src/report.rs"), "exemplar body missing");
+    assert!(!out.contains("diff --git a/src/summary.rs"), "folded body still printed");
+    assert!(!out.contains("diff --git a/src/totals.rs"), "folded body still printed");
+    assert!(out.contains("extra_39.rs"), "an unfolded file was dropped");
+    assert_eq!(out.matches("diff --git ").count(), 41, "unexpected file count");
+}
+
 // ── analyze ───────────────────────────────────────────────────────────────────
 
 #[test]
@@ -609,6 +636,7 @@ fn run_panicking(at: &str, backtrace: Option<&str>, db: &std::path::Path, args: 
     cmd.args(args)
         .env("SQZ_DB_PATH", db)
         .env("SQZ_TEST_PANIC", at)
+        .env("SQZ_QUIET", "0")
         .env_remove("RUST_BACKTRACE")
         .current_dir(workspace_root())
         .stdin(std::process::Stdio::piped())

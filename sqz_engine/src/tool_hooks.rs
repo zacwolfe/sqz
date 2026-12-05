@@ -7,7 +7,7 @@
 ///
 /// Supported hook formats (tools that support command rewriting via hooks):
 /// - Claude Code: .claude/settings.local.json or ~/.claude/settings.json (nested
-///   PreToolUse, matcher "Bash|PowerShell", plus PostToolUse for Bash and
+///   PreToolUse, matcher "Bash|PowerShell", plus PostToolUse for Bash/Read and
 ///   two allow rules for the parts the rewrite adds)
 /// - Gemini CLI: .gemini/settings.json (nested BeforeTool, matcher: "run_shell_command")
 /// - OpenCode: ~/.config/opencode/plugins/sqz.ts (TypeScript plugin, tool.execute.before)
@@ -24,6 +24,8 @@
 ///   treats as a failed hook, so its normal approval applies.
 
 use std::path::{Path, PathBuf};
+
+use regex::Regex;
 
 use crate::error::Result;
 
@@ -172,11 +174,12 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
     // Only intercept Bash/shell tool calls.
     //
     // Claude Code's built-in tools (Read, Grep, Glob, Write) bypass shell
-    // hooks entirely. A PostToolUse hook can now replace a result, but the
-    // replacement must match each tool's own result shape and Read's
-    // feeds Claude Code's edit tracking, so only Bash results are
-    // replaced there (`claude_post_tool_use_target`). The MCP server
-    // (sqz-mcp) provides compressed alternatives to the built-in tools.
+    // hooks entirely, so the PreToolUse rewrite never sees them. A
+    // PostToolUse hook can replace a result instead, and
+    // `claude_post_tool_use_target` now covers Read as well as Bash. Read
+    // feeds Claude Code's edit tracking, so its replacement is limited to
+    // `file.content`, keeps every sibling field, and is off by default in
+    // any session that sets SQZ_NO_READ_HOOK.
     let is_shell = matches!(tool_name, "Bash" | "bash" | "Shell" | "shell" | "terminal"
         | "run_terminal_command" | "run_shell_command" | "execute_bash"
         | "PowerShell" | "powershell" | "pwsh")
@@ -221,6 +224,21 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
         return Ok(passthrough(platform, input));
     }
 
+    // Coverage visibility (issue: no data existed on what fraction of real
+    // Bash calls actually get intercepted vs. silently skipped). Off by
+    // default — set `SQZ_HOOK_DEBUG=1` to print one skip/hit line per
+    // invocation to the hook process's own stderr, which Claude Code does
+    // not feed back into the agent's context (unlike the compressed
+    // command's own stderr, which is deliberately merged via `2>&1`).
+    let hook_debug = std::env::var("SQZ_HOOK_DEBUG").is_ok();
+    macro_rules! log_skip {
+        ($reason:expr) => {
+            if hook_debug {
+                eprintln!("[sqz hook] skip ({}): {command}", $reason);
+            }
+        };
+    }
+
     // Don't intercept commands that are already piped through sqz.
     // Check the base command name specifically, not substring — so
     // "grep sqz logfile" or "cargo search sqz" aren't skipped.
@@ -238,12 +256,14 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
         || command.contains("sqz compress --cmd ")
         || command.contains("sqz.exe compress --cmd ")
     {
+        log_skip!("already-wrapped");
         return Ok(passthrough(platform, input));
     }
 
     // A background call streams its output to the agent while it runs;
     // through sqz nothing would show until the command exits.
     if runs_in_background(&parsed) {
+        log_skip!("background");
         return Ok(passthrough(platform, input));
     }
 
@@ -256,25 +276,39 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
     // command name and raise `CommandNotFoundException`. `--cmd NAME`
     // is a normal CLI argument and all three shells parse it fine.
     let is_powershell = matches!(tool_name, "PowerShell" | "powershell" | "pwsh");
-    let rewritten = if platform == HookPlatform::ClaudeCode {
+    let (rewritten, how) = if platform == HookPlatform::ClaudeCode {
         let settings = claude_settings_files(&parsed);
         let shell = crate::shell_scan::Shell::from_env();
         match claude_rewrite(&parsed, command, is_powershell, &settings, shell) {
-            Some(rewritten) => rewritten,
-            None => return Ok(passthrough(platform, input)),
+            Some(rewritten) => (rewritten, "claude"),
+            None => {
+                log_skip!("claude-rewrite");
+                return Ok(passthrough(platform, input));
+            }
         }
     } else if is_powershell {
         // PowerShell pipes objects, so only plain commands are rewritten.
         if is_interactive_command(command) || has_shell_operators(command) {
+            log_skip!("powershell-interactive-or-compound");
             return Ok(passthrough(platform, input));
         }
-        crate::exit_marker::powershell_rewrite(command, &shell_escape(command))
+        (
+            crate::exit_marker::powershell_rewrite(command, &shell_escape(command)),
+            "powershell",
+        )
     } else {
         match crate::shell_scan::plan(command) {
-            Ok(plan) => posix_rewrite_plan(&plan),
-            Err(_) => return Ok(passthrough(platform, input)),
+            Ok(plan) => (posix_rewrite_plan(&plan), "posix"),
+            Err(reason) => {
+                log_skip!(format!("shell-scan: {reason:?}"));
+                return Ok(passthrough(platform, input));
+            }
         }
     };
+
+    if hook_debug {
+        eprintln!("[sqz hook] intercept ({how}): {command}");
+    }
 
     // Claude Code's updatedInput and Gemini's tool_input both REPLACE the
     // arguments, so unchanged fields like run_in_background, timeout,
@@ -554,6 +588,7 @@ pub fn generate_hook_configs(sqz_path: &str) -> Vec<ToolHookConfig> {
         //                 (matcher "Bash|PowerShell" covers both Unix and
         //                 Windows shells without firing on Read/Edit/etc.)
         //   PostToolUse:  compress the output of a successful Bash command
+        //                 or the file text of a Read Claude Code didn't cut
         //                 the PreToolUse hook left alone
         //   PreCompact:   mark sqz's dedup refs stale before Claude Code
         //                 summarises older turns. Otherwise our §ref:HASH§
@@ -1591,7 +1626,17 @@ fn sqz_hook_entries(sqz_path: &str) -> [(&'static str, serde_json::Value, &'stat
         (
             "PostToolUse",
             serde_json::json!({
-                "matcher": "Bash",
+                // Anchored regex: `Bash` and `Read` by name, plus every
+                // MCP tool (`mcp__<server>__<tool>`). The pipe-only form
+                // `Bash|Read` cannot express the `mcp__` prefix, and an
+                // unanchored `mcp__.*` would also match a hypothetical
+                // tool merely containing that substring.
+                "matcher": "^(Bash|Read|mcp__.*)$",
+                // Bash results are shrunk in place; Read results are
+                // shrunk only in `file.content`, which is why the matcher
+                // names Read explicitly (issue: big Read results were the
+                // largest untouched token sink); MCP results are shrunk
+                // losslessly inside their `type:"text"` content blocks.
                 "hooks": [{ "type": "command", "command": format!("{sqz_path} hook claude-post") }]
             }),
             "hook claude-post",
@@ -2057,6 +2102,150 @@ fn hook_runs_sqz(hook: &serde_json::Value, args: &str) -> bool {
         .is_some_and(|c| sqz_command_binary(c, args).is_some())
 }
 
+/// Whether a Claude Code hook `matcher` value covers `tool`.
+///
+/// Claude Code treats `matcher` as:
+/// - `*`, empty, or omitted: matches everything
+/// - Plain name characters (letters, digits, `_`, `-`, spaces, `,`, and `|` between names): exact case-sensitive match
+/// - Otherwise: unanchored regex
+///
+/// For example:
+/// - `*` matches everything
+/// - `""` matches everything
+/// - `Bash|Read` matches `Bash` and `Read`, but not `BashOutput`
+/// - `Edit` matches `Edit` only, not `NotebookEdit`
+/// - `.*` matches everything
+/// - `^(Bash|Read)$` matches exactly those two
+/// - `Notebook.*` matches `NotebookEdit`
+/// - `bash` does NOT match `Bash` (case-sensitive)
+///
+/// A pattern that does not compile falls back to literal comparison.
+pub fn matcher_names_tool(matcher: &str, tool: &str) -> bool {
+    let matcher = matcher.trim();
+
+    // Empty matcher matches everything
+    if matcher.is_empty() || matcher == "*" {
+        return true;
+    }
+
+    // Check for plain name characters only (letters, digits, underscore, dash, comma, pipe)
+    // If it's a simple list of names, do exact case-sensitive matching
+    if matcher.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ',' || c == '|' || c.is_whitespace()) {
+        // Split on both | and , separators, with optional surrounding whitespace
+        let names: Vec<&str> = matcher.split(|c| c == '|' || c == ',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        return names.contains(&tool);
+    }
+
+    // Otherwise, treat as regex (unanchored)
+    match Regex::new(matcher) {
+        Ok(regex) => regex.is_match(tool),
+        Err(_) => {
+            // Fallback to literal comparison - exact case-sensitive matching
+            let names: Vec<&str> = matcher.split(|c| c == '|' || c == ',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            names.contains(&tool)
+        }
+    }
+}
+
+/// The `(event, tool)` pairs sqz's hook entries must name but the file's
+/// own entries do not, as `"Event Tool"` strings.
+///
+/// An install from before the `Read` was added to PostToolUse's matcher
+/// still compresses Bash output but never compresses a file read, and an
+/// install from before `mcp__` joined the matcher never compresses an MCP
+/// result. Both gaps are reported so `sqz init` or `doctor --fix` upgrades
+/// the entry. A file that cannot be read or parsed reports nothing rather
+/// than guessing.
+pub fn claude_settings_missing_matchers(path: &Path) -> Vec<String> {
+    const REQUIRED: [(&str, &str, &str); 5] = [
+        ("PreToolUse", "hook claude", "Bash"),
+        ("PreToolUse", "hook claude", "PowerShell"),
+        ("PostToolUse", "hook claude-post", "Bash"),
+        ("PostToolUse", "hook claude-post", "Read"),
+        ("PostToolUse", "hook claude-post", "mcp__sqz__read_file"),
+    ];
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    // Doctor already reports a file with no sqz hook; only a file that
+    // has one can be missing a matcher it should declare.
+    let runs_under = |event: &str, args: &str| {
+        root.pointer(&format!("/hooks/{event}"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|entries| {
+                entries.iter().any(|e| hook_entry_runs_sqz(e, args))
+            })
+    };
+    if !runs_under("PreToolUse", "hook claude")
+        && !runs_under("PostToolUse", "hook claude-post")
+    {
+        return Vec::new();
+    }
+    let mut missing = Vec::new();
+    for (event, args, tool) in REQUIRED {
+        let covered = root
+            .pointer(&format!("/hooks/{event}"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|entries| {
+                entries.iter().any(|e| {
+                    hook_entry_runs_sqz(e, args)
+                        && e.get("matcher")
+                            .and_then(|m| m.as_str())
+                            .is_some_and(|m| matcher_names_tool(m, tool))
+                })
+            });
+        if !covered {
+            missing.push(format!("{event} {tool}"));
+        }
+    }
+    missing
+}
+
+/// Claude Code events sqz's own hook entries may live under.
+const SQZ_HOOK_EVENTS: [&str; 4] =
+    ["PreToolUse", "PostToolUse", "PreCompact", "SessionStart"];
+
+/// Events in a Claude Code settings file that carry a sqz hook command but
+/// that sqz never installs a hook under, sorted.
+///
+/// `d79fc05` narrowed the "file has a sqz hook" guard in
+/// [`claude_settings_missing_matchers`] to `PreToolUse`/`PostToolUse`, so a
+/// hook that ended up under another event sits there unfired. Doctor
+/// reports it rather than ignoring it.
+pub fn claude_settings_misplaced_hooks(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(hooks) = root.pointer("/hooks").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut events: Vec<String> = hooks
+        .iter()
+        .filter(|(event, _)| !SQZ_HOOK_EVENTS.contains(&event.as_str()))
+        .filter(|(_, entries)| {
+            entries.as_array().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| SQZ_HOOK_ARGS.iter().any(|args| hook_entry_runs_sqz(e, args)))
+            })
+        })
+        .map(|(event, _)| event.clone())
+        .collect();
+    events.sort();
+    events
+}
 /// Drop sqz's `args` commands and the entries left without one; true when any went.
 fn remove_sqz_hook_commands(arr: &mut Vec<serde_json::Value>, args: &str) -> bool {
     let mut removed = false;
@@ -2446,56 +2635,177 @@ fn claude_rewrite(
     None
 }
 
-/// A successful Bash result the Claude Code PostToolUse hook may shrink.
+/// Which part of a tool result the hook is allowed to rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostToolUseBody {
+    /// A Bash result: the top-level `stdout` and `stderr` strings.
+    Shell,
+    /// A Read result: the file text at `file.content`.
+    ReadFile,
+    /// An MCP result: only the `type:"text"` content blocks of the
+    /// response's `content` array (or of a bare content-block array).
+    /// Every other block and every key outside `content` stays
+    /// byte-identical.
+    McpText,
+}
+
+/// A successful tool result the Claude Code PostToolUse hook may shrink.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostToolUseTarget {
-    /// The tool's result object. A replacement must keep its shape, so
-    /// only `stdout` and `stderr` should change.
-    pub response: serde_json::Map<String, serde_json::Value>,
+    /// The tool's result as Claude Code sent it: an object for Bash and
+    /// Read, an object or a bare content-block array for MCP. A replacement
+    /// must keep its shape, so only `stdout`/`stderr` (Bash), `file.content`
+    /// (Read) or `content[].text` (MCP) may change.
+    pub response: serde_json::Value,
     /// The stats and formatter label for its output.
     pub label: String,
+    /// The part of `response` that holds the text to shrink.
+    pub body: PostToolUseBody,
 }
 
 /// Decide whether a Claude Code PostToolUse payload is worth compressing:
-/// a Bash call the PreToolUse hook didn't already pipe through sqz, with
-/// text output that Claude Code hasn't truncated. Claude Code only runs
-/// PostToolUse after a command exits 0; a failure goes to
-/// PostToolUseFailure, which can't replace output.
+/// a Bash call the PreToolUse hook didn't already pipe through sqz, a
+/// Read of a file large enough that a smaller result still helps, or an
+/// MCP result carrying `type:"text"` content blocks. Claude Code only runs
+/// PostToolUse after a tool succeeds; a failure can't replace output.
 pub fn claude_post_tool_use_target(input: &str) -> Option<PostToolUseTarget> {
     let parsed: serde_json::Value = serde_json::from_str(input).ok()?;
     if parsed.get("hook_event_name").and_then(|v| v.as_str()) != Some("PostToolUse")
-        || parsed.get("tool_name").and_then(|v| v.as_str()) != Some("Bash")
         || runs_in_background(&parsed)
     {
         return None;
     }
+    let tool_name = parsed.get("tool_name").and_then(|v| v.as_str())?;
+    // MCP results come in two shapes, so they are dispatched before the
+    // object gate below: an object whose `content` is an array, or a bare
+    // content-block array.
+    if tool_name.starts_with("mcp__") {
+        return mcp_post_tool_use_target(&parsed, parsed.get("tool_response")?.clone());
+    }
+    let response = parsed.get("tool_response")?.as_object()?.clone();
+    match tool_name {
+        "Bash" => bash_post_tool_use_target(&parsed, response),
+        "Read" => read_post_tool_use_target(response),
+        _ => None,
+    }
+}
+
+/// A Bash result worth replacing: it carries text output.
+fn bash_post_tool_use_target(
+    parsed: &serde_json::Value,
+    response: serde_json::Map<String, serde_json::Value>,
+) -> Option<PostToolUseTarget> {
     let command = parsed.pointer("/tool_input/command")?.as_str()?;
     if command.contains("sqz compress")
         || crate::shell_scan::plan(command) == Err(crate::shell_scan::Skip::AlreadySqz)
     {
         return None;
     }
-    let response = parsed.get("tool_response")?.as_object()?.clone();
     let flag = |k: &str| response.get(k).and_then(|v| v.as_bool()) == Some(true);
     if flag("isImage") || flag("interrupted") {
         return None;
     }
-    // Past this many characters Claude Code has already cut the output and
-    // shows only a preview, so a smaller replacement changes nothing.
-    let limit = std::env::var("BASH_MAX_OUTPUT_LENGTH")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(30_000);
-    let long = |k: &str| {
-        response
-            .get(k)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s.chars().count() >= limit)
-    };
-    if response.get("stdout").and_then(|v| v.as_str()).is_none() || long("stdout") || long("stderr") {
+    if response.get("stdout").and_then(|v| v.as_str()).is_none() {
         return None;
     }
-    Some(PostToolUseTarget { response, label: post_tool_use_label(command) })
+    Some(PostToolUseTarget {
+        response: response.into(),
+        label: post_tool_use_label(command),
+        body: PostToolUseBody::Shell,
+    })
+}
+
+/// Shortest Read result worth replacing; below this the reply costs more
+/// than the savings.
+const READ_HOOK_MIN_CHARS: usize = 2_000;
+
+/// `SQZ_NO_READ_HOOK=1` (or `true`) stops the hook from touching Read
+/// results and leaves them exactly as Claude Code produced them.
+fn read_hook_disabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("true")
+    })
+}
+
+/// A Read result worth replacing: a text file big enough to matter, whose
+/// content Claude Code hasn't already cut.
+fn read_post_tool_use_target(
+    response: serde_json::Map<String, serde_json::Value>,
+) -> Option<PostToolUseTarget> {
+    if read_hook_disabled(std::env::var("SQZ_NO_READ_HOOK").ok().as_deref()) {
+        return None;
+    }
+    let file = response.get("file")?.as_object()?;
+    let path = file.get("filePath")?.as_str()?;
+    let content = file.get("content")?.as_str()?;
+    let len = content.chars().count();
+    if len < READ_HOOK_MIN_CHARS {
+        return None;
+    }
+    Some(PostToolUseTarget {
+        response: response.clone().into(),
+        label: format!("cat {path}"),
+        body: PostToolUseBody::ReadFile,
+    })
+}
+
+/// `SQZ_NO_MCP_HOOK=1` (or `true`) stops the hook from touching MCP
+/// results and leaves them exactly as the MCP server produced them.
+fn mcp_hook_disabled() -> bool {
+    read_hook_disabled(std::env::var("SQZ_NO_MCP_HOOK").ok().as_deref())
+}
+
+/// An MCP result worth replacing: it carries `type:"text"` content blocks
+/// to shrink, and none of the refusals below apply. Claude Code runs
+/// PostToolUse after a tool succeeds, but an MCP server can still report
+/// a failure inside a 200 result (`isError`, or a bare error string), and
+/// that text is the model's signal to act on, not filler to compress.
+fn mcp_post_tool_use_target(
+    parsed: &serde_json::Value,
+    response: serde_json::Value,
+) -> Option<PostToolUseTarget> {
+    let tool_name = parsed.get("tool_name").and_then(|v| v.as_str())?;
+    // sqz's own MCP server serves refs that are already compressed; and
+    // every `mcp__sqz__*` tool is served by it. Re-running the hook over
+    // its own output is at best a no-op.
+    if tool_name.starts_with("mcp__sqz__")
+        || parsed.pointer("/mcp_server/name").and_then(|v| v.as_str()) == Some("sqz")
+    {
+        return None;
+    }
+    if mcp_hook_disabled() {
+        return None;
+    }
+    match &response {
+        // A failure: the server's error message, not tool output.
+        serde_json::Value::String(_) => return None,
+        serde_json::Value::Object(obj) => {
+            if obj.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    // Exactly two shapes are accepted: an object whose `content` is an
+    // array of content blocks, or a bare array of content blocks. Any
+    // other shape is not one sqz knows how to rewrite without changing
+    // its meaning, so the result is left alone.
+    match &response {
+        serde_json::Value::Object(obj) => {
+            obj.get("content")?.as_array()?;
+        }
+        serde_json::Value::Array(_) => {}
+        _ => return None,
+    }
+    Some(PostToolUseTarget {
+        // The label is the tool name itself: an MCP result has no command
+        // or file path to derive a formatter label from, and the proxy
+        // only uses the label for stats and formatter lookup.
+        label: tool_name.to_string(),
+        response,
+        body: PostToolUseBody::McpText,
+    })
 }
 
 /// Whether sqz's Claude Code hooks, as `sqz init` installs them, compress a
@@ -2623,6 +2933,11 @@ fn list_label(body: &str) -> String {
 /// Check if a command contains shell operators that would break piping.
 /// Commands with these operators are passed through uncompressed rather
 /// than risk incorrect behavior.
+///
+/// Used by the OpenCode hook path (`process_opencode_hook`), which does a
+/// flat rewrite with no grouping, and by the PowerShell path. The POSIX
+/// Claude Code / Cursor / Windsurf / Gemini path parses the command with
+/// `shell_scan::plan` instead, so compound commands and pipes still compress.
 pub(crate) fn has_shell_operators(cmd: &str) -> bool {
     // Check for operators that would cause the pipe to only capture
     // the last command in a chain
@@ -3112,6 +3427,120 @@ mod tests {
         let input = r#"{"tool_name":"Bash","tool_input":{"command":"npm run dev --watch"}}"#;
         let result = process_hook(input).unwrap();
         assert_eq!(result, input, "watch mode should pass through");
+    }
+
+    #[test]
+    fn test_process_hook_compresses_compound_command() {
+        // Previously skipped entirely; now each stage runs with pipefail so
+        // the chain's output and exit status both survive.
+        let input = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cargo build && cargo test"}}"#;
+        let result = process_hook(input).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let cmd = parsed["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            cmd.starts_with("set -o pipefail; "),
+            "compound command should enable pipefail: {cmd}"
+        );
+        assert!(
+            cmd.contains("cargo build 2>&1 | sqz compress")
+                && cmd.contains("&& cargo test 2>&1 | sqz compress"),
+            "both stages of the compound command should be compressed: {cmd}"
+        );
+    }
+
+    #[test]
+    fn test_process_hook_compresses_existing_pipe() {
+        let input = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cat file.txt | grep foo"}}"#;
+        let result = process_hook(input).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let cmd = parsed["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            cmd.contains("cat file.txt | grep foo") && cmd.contains("| sqz compress"),
+            "existing pipe should be compressed as a group: {cmd}"
+        );
+    }
+
+    #[test]
+    fn test_process_hook_compresses_command_substitution() {
+        let input = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"echo \"today is $(date)\""}}"#;
+        let result = process_hook(input).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let cmd = parsed["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap();
+        assert!(
+            cmd.contains("echo \"today is $(date)\"") && cmd.contains("| sqz compress"),
+            "command substitution should be compressed as a group: {cmd}"
+        );
+    }
+
+    #[test]
+    fn test_process_hook_still_skips_output_redirect() {
+        // No amount of subshell grouping recovers output already sent to a file.
+        let input = r#"{"tool_name":"Bash","tool_input":{"command":"echo hello > output.txt"}}"#;
+        let result = process_hook(input).unwrap();
+        assert_eq!(result, input, "explicit output redirect must still pass through");
+    }
+
+    #[test]
+    fn test_process_hook_still_skips_heredoc() {
+        let input = r#"{"tool_name":"Bash","tool_input":{"command":"git commit -F- <<'EOF'\nfeat: subject\nEOF"}}"#;
+        let result = process_hook(input).unwrap();
+        assert_eq!(result, input, "heredoc must still pass through");
+    }
+
+    #[test]
+    fn test_process_hook_still_skips_background() {
+        let input = r#"{"tool_name":"Bash","tool_input":{"command":"long_task &"}}"#;
+        let result = process_hook(input).unwrap();
+        assert_eq!(result, input, "background command must still pass through");
+    }
+
+    #[test]
+    fn test_process_hook_allows_bare_input_redirect() {
+        // Bare `<` doesn't need grouping — `sort < file 2>&1 | sqz compress`
+        // already captures the right output, so this should NOT be skipped
+        // and should NOT be subshell-wrapped either.
+        let input = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"sort < file.txt"}}"#;
+        let result = process_hook(input).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
+        let cmd = parsed["hookSpecificOutput"]["updatedInput"]["command"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            cmd,
+            "set -o pipefail; sort < file.txt 2>&1 | sqz compress --cmd sort",
+            "bare input redirect should be compressed without subshell wrapping"
+        );
+    }
+
+    #[test]
+    fn test_process_hook_powershell_still_skips_compound() {
+        // PowerShell's `( ... )` grouping semantics for multi-statement
+        // chains are unverified, so compound PowerShell commands stay on
+        // the conservative skip-only path.
+        let input = r#"{"tool_name":"PowerShell","tool_input":{"command":"Get-Item a; Get-Item b"}}"#;
+        let result = process_hook(input).unwrap();
+        assert_eq!(result, input, "compound PowerShell commands must still pass through");
+    }
+
+    #[test]
+    fn test_process_hook_debug_flag_does_not_alter_stdout_json() {
+        // SQZ_HOOK_DEBUG only adds stderr logging; the returned JSON (what
+        // Claude Code parses from stdout) must be identical either way.
+        // Tests share process env, so serialize around the mutation.
+        let input = r#"{"tool_name":"Bash","permission_mode":"bypassPermissions","tool_input":{"command":"cargo build && cargo test"}}"#;
+        let baseline = process_hook(input).unwrap();
+
+        std::env::set_var("SQZ_HOOK_DEBUG", "1");
+        let with_debug = process_hook(input).unwrap();
+        std::env::remove_var("SQZ_HOOK_DEBUG");
+
+        assert_eq!(baseline, with_debug, "debug flag must not change the emitted JSON");
     }
 
     #[test]
@@ -4629,6 +5058,148 @@ mod issue_11_tool_filter_tests {
             "skip cursor should not skip cline"
         );
     }
+    #[test]
+    fn matcher_names_tool_treats_the_matcher_as_a_regex() {
+        assert!(matcher_names_tool("Bash|Read", "Read"));
+        assert!(matcher_names_tool(".*", "Read"));
+        assert!(matcher_names_tool("^(Bash|Read)$", "Bash"));
+        assert!(matcher_names_tool("Read.*", "Read"));
+        assert!(matcher_names_tool("Notebook.*", "NotebookEdit"));
+        assert!(!matcher_names_tool("bash|READ", "read"));
+        assert!(matcher_names_tool("  ", "Bash"));
+        assert!(!matcher_names_tool("Bash|PowerShell", "Read"));
+        assert!(!matcher_names_tool("^(Bash|Read)$", "Edit"));
+    }
+
+    #[test]
+    fn matcher_names_tool_falls_back_to_literal_names_when_the_regex_is_invalid() {
+        // A hand-edited `(` must not be read as "covers every tool".
+        assert!(matcher_names_tool("Bash(", "Bash("));
+        assert!(!matcher_names_tool("Bash(", "Read"));
+    }
+
+    #[test]
+    fn matcher_names_tool_comprehensive_acceptance_cases() {
+        // 1. `*` -> everything
+        assert!(matcher_names_tool("*", "Bash"));
+        assert!(matcher_names_tool("*", "Edit"));
+        // 2. `""` -> everything
+        assert!(matcher_names_tool("", "Bash"));
+        assert!(matcher_names_tool("", "Edit"));
+        // 3. `Bash|Read` -> `Bash` and `Read` but NOT `BashOutput`
+        assert!(matcher_names_tool("Bash|Read", "Bash"));
+        assert!(matcher_names_tool("Bash|Read", "Read"));
+        assert!(!matcher_names_tool("Bash|Read", "BashOutput"));
+        // 4. `Edit` -> NOT `NotebookEdit`
+        assert!(matcher_names_tool("Edit", "Edit"));
+        assert!(!matcher_names_tool("Edit", "NotebookEdit"));
+        // 5. `.*` -> everything
+        assert!(matcher_names_tool(".*", "Bash"));
+        assert!(matcher_names_tool(".*", "Edit"));
+
+        // 6. `^(Bash|Read)$` -> `Bash` and `Read` only
+        assert!(matcher_names_tool("^(Bash|Read)$", "Bash"));
+        assert!(matcher_names_tool("^(Bash|Read)$", "Read"));
+        assert!(!matcher_names_tool("^(Bash|Read)$", "Edit"));
+
+        // 7. `Notebook.*` -> `NotebookEdit`
+        assert!(matcher_names_tool("Notebook.*", "NotebookEdit"));
+        assert!(!matcher_names_tool("Notebook.*", "Edit"));
+
+        // 8. `bash` -> NOT `Bash` (case-sensitive)
+        assert!(!matcher_names_tool("bash", "Bash"));
+        assert!(matcher_names_tool("bash", "bash"));
+
+        // 9. Invalid regex -> falls back to literal comparison
+        assert!(matcher_names_tool("Bash(", "Bash("));
+        assert!(!matcher_names_tool("Bash(", "Read"));
+    }
+
+    #[test]
+    fn matcher_names_tool_handles_comma_separators() {
+        // Test comma-separated exact matches
+        assert!(matcher_names_tool("Edit, Write", "Write"));
+        assert!(matcher_names_tool("Edit,Write", "Edit"));
+        assert!(!matcher_names_tool("Edit, Write", "NotebookEdit"));
+    }
+
+    #[test]
+    fn claude_settings_missing_matchers_reports_the_read_and_mcp_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash|PowerShell",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude"
+                    }]
+                }],
+                "PostToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude-post"
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            claude_settings_missing_matchers(&path),
+            vec![
+                "PostToolUse Read".to_string(),
+                "PostToolUse mcp__sqz__read_file".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn claude_settings_missing_matchers_is_empty_for_a_current_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash|PowerShell",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude"
+                    }]
+                }],
+                "PostToolUse": [{
+                    "matcher": "^(Bash|Read|mcp__.*)$",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/sqz hook claude-post"
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(claude_settings_missing_matchers(&path).is_empty());
+    }
+
+    #[test]
+    fn claude_settings_missing_matchers_ignores_a_file_with_no_sqz_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "/usr/local/bin/other-tool hook"
+                    }]
+                }]
+            }
+        });
+        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(claude_settings_missing_matchers(&path).is_empty());
+    }
+
 }
 
 #[cfg(test)]
@@ -4723,7 +5294,7 @@ mod ci_hook_tests {
             serde_json::json!(["Bash(npm test)", "Bash(set -o pipefail)", "Bash(sqz compress --cmd *)"])
         );
         assert_eq!(v["permissions"]["deny"], serde_json::json!(["Bash(rm *)"]));
-        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Bash");
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "^(Bash|Read|mcp__.*)$");
         assert_eq!(
             v["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
             "/usr/local/bin/sqz hook claude-post"
@@ -4796,6 +5367,33 @@ mod ci_hook_tests {
     }
 
     #[test]
+    fn stale_post_hook_matcher_gains_read_on_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.local.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "hooks": {
+                    "PostToolUse": [{
+                        "matcher": "Bash",
+                        "hooks": [{ "type": "command", "command": "/usr/bin/sqz hook claude-post" }]
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert!(merge_sqz_hooks_into_settings(&path, "/usr/bin/sqz").unwrap());
+
+        let merged = read_json(&path);
+        let post = merged["hooks"]["PostToolUse"].as_array().unwrap();
+        assert_eq!(post.len(), 1, "the stale entry is replaced, not duplicated: {merged}");
+        assert_eq!(post[0]["matcher"], "^(Bash|Read|mcp__.*)$");
+        assert_eq!(post[0]["hooks"][0]["command"], "/usr/bin/sqz hook claude-post");
+    }
+
+    #[test]
     fn project_uninstall_keeps_permissions_claude_saved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".claude").join("settings.local.json");
@@ -4832,7 +5430,7 @@ mod ci_hook_tests {
         let ok = serde_json::json!({"stdout": "out", "stderr": "", "interrupted": false, "isImage": false});
         let t = claude_post_tool_use_target(&post("cargo test | tail -5", ok.clone())).unwrap();
         assert_eq!(t.label, "sh: cargo test | tail -5");
-        assert_eq!(serde_json::Value::Object(t.response), ok);
+        assert_eq!(t.response, ok);
         // One command with output: its formatter can run.
         let t = claude_post_tool_use_target(&post("cd a && cargo test", ok.clone())).unwrap();
         assert_eq!(t.label, "cargo test");
@@ -4843,11 +5441,8 @@ mod ci_hook_tests {
             post("ls", serde_json::json!({"stdout": "x", "isImage": true})),
             post("ls", serde_json::json!({"stdout": "x", "interrupted": true})),
             post("ls", serde_json::json!({"content": "x"})),
-            post("ls", serde_json::json!({"stdout": "a".repeat(30_000), "stderr": ""})),
             serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                 "tool_input": {"command": "ls"}, "tool_response": ok}).to_string(),
-            serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read",
-                "tool_input": {"file_path": "/x"}, "tool_response": ok}).to_string(),
             serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
                 "tool_input": {"command": "make", "run_in_background": true}, "tool_response": ok}).to_string(),
             "not json".to_string(),
@@ -4855,6 +5450,240 @@ mod ci_hook_tests {
         for input in skipped {
             assert_eq!(claude_post_tool_use_target(&input), None, "{input}");
         }
+
+        // A long result is compressed too: Claude Code's preview is still
+        // thousands of tokens, and the tail is where it pays most.
+        let long = serde_json::json!({"stdout": "a".repeat(40_000), "stderr": "", "interrupted": false, "isImage": false});
+        let t = claude_post_tool_use_target(&post("cargo test", long)).unwrap();
+        assert_eq!(t.body, PostToolUseBody::Shell);
+        assert_eq!(t.label, "cargo test");
+    }
+
+    fn read_post(path: &str, content: &str) -> String {
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": path},
+            "tool_response": {
+                "type": "text",
+                "file": {
+                    "filePath": path,
+                    "content": content,
+                    "numLines": content.lines().count(),
+                    "startLine": 1,
+                    "totalLines": content.lines().count(),
+                }
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn post_tool_use_picks_long_read_results() {
+        let content = "line of the file\n".repeat(1_000);
+        let t = claude_post_tool_use_target(&read_post("/tmp/a.txt", &content)).unwrap();
+        assert_eq!(t.body, PostToolUseBody::ReadFile);
+        assert_eq!(t.label, "cat /tmp/a.txt");
+        assert_eq!(
+            t.response.get("file").and_then(|f| f.get("numLines")).and_then(|v| v.as_u64()),
+            Some(1_000),
+            "the rest of the Read result must be carried through unchanged"
+        );
+
+        let short = "line of the file\n".repeat(10);
+        assert_eq!(claude_post_tool_use_target(&read_post("/tmp/a.txt", &short)), None);
+        let huge = "x".repeat(40_000);
+        let t = claude_post_tool_use_target(&read_post("/tmp/a.txt", &huge)).unwrap();
+        assert_eq!(t.body, PostToolUseBody::ReadFile);
+        assert_eq!(t.label, "cat /tmp/a.txt");
+        let no_file = serde_json::json!({
+            "hook_event_name": "PostToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": "/x"}, "tool_response": {"type": "text"},
+        })
+        .to_string();
+        assert_eq!(claude_post_tool_use_target(&no_file), None);
+    }
+
+    // `claude_post_tool_use_target` reads `SQZ_NO_MCP_HOOK`, and env vars
+    // are process-wide, so every MCP test here takes the same lock and
+    // states the var explicitly instead of trusting the environment.
+    static MCP_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_mcp_env<T>(value: Option<&str>, f: impl FnOnce() -> T) -> T {
+        let _lock = MCP_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match value {
+            Some(v) => std::env::set_var("SQZ_NO_MCP_HOOK", v),
+            None => std::env::remove_var("SQZ_NO_MCP_HOOK"),
+        }
+        let out = f();
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        out
+    }
+
+    fn mcp_post(tool: &str, response: serde_json::Value) -> String {
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool,
+            "tool_input": {"query": "x"},
+            "tool_response": response,
+        })
+        .to_string()
+    }
+
+    fn text_block(text: &str) -> serde_json::Value {
+        serde_json::json!({"type": "text", "text": text})
+    }
+
+    #[test]
+    fn post_tool_use_picks_mcp_results_with_text_blocks() {
+        with_mcp_env(None, || {
+            // The MCP shape: an object whose `content` is an array.
+            let payload =
+                serde_json::json!({"content": [text_block("file content")], "isError": false});
+            let t = claude_post_tool_use_target(
+                &mcp_post("mcp__github__search_code", payload.clone()),
+            )
+            .unwrap();
+            assert_eq!(t.body, PostToolUseBody::McpText);
+            assert_eq!(t.label, "mcp__github__search_code");
+            assert_eq!(t.response, payload, "the response must carry through unchanged");
+
+            // A bare content-block array is accepted too.
+            let t = claude_post_tool_use_target(&mcp_post(
+                "mcp__github__search_code",
+                serde_json::json!([text_block("x")]),
+            ))
+            .unwrap();
+            assert_eq!(t.body, PostToolUseBody::McpText);
+
+            // Refusals: a server-reported failure, a bare error string,
+            // sqz's own MCP server, and shapes sqz cannot rewrite
+            // without changing their meaning.
+            let err = serde_json::json!({"content": [text_block("boom")], "isError": true});
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post("mcp__github__search_code", err)),
+                None
+            );
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__github__search_code",
+                    serde_json::json!("boom"),
+                )),
+                None
+            );
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__sqz__read_file",
+                    serde_json::json!({"content": [text_block("x")]}),
+                )),
+                None
+            );
+            let mut sqz_server = serde_json::json!({
+                "mcp_server": {"name": "sqz"},
+                "hook_event_name": "PostToolUse",
+                "tool_name": "mcp__github__search_code",
+                "tool_input": {"query": "x"},
+                "tool_response": {"content": [text_block("x")]},
+            });
+            assert_eq!(
+                claude_post_tool_use_target(&sqz_server.to_string()),
+                None
+            );
+            // `content` that is not an array, and an object with no
+            // `content` at all, are left alone.
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__github__search_code",
+                    serde_json::json!({"content": "x"}),
+                )),
+                None
+            );
+            assert_eq!(
+                claude_post_tool_use_target(&mcp_post(
+                    "mcp__github__search_code",
+                    serde_json::json!({"structuredContent": {"x": 1}}),
+                )),
+                None
+            );
+            sqz_server["hook_event_name"] = serde_json::json!("PreToolUse");
+            assert_eq!(
+                claude_post_tool_use_target(&sqz_server.to_string()),
+                None
+            );
+        });
+    }
+
+    #[test]
+    fn mcp_hook_kill_switch_stops_the_target() {
+        let payload = serde_json::json!({"content": [text_block(&"x".repeat(5_000))]});
+        for value in ["1", "true", "TRUE"] {
+            assert_eq!(
+                with_mcp_env(Some(value), || {
+                    claude_post_tool_use_target(&mcp_post("mcp__github__search_code", payload.clone()))
+                }),
+                None,
+                "SQZ_NO_MCP_HOOK={value} must leave MCP results untouched"
+            );
+        }
+        assert!(with_mcp_env(Some("0"), || {
+            claude_post_tool_use_target(&mcp_post("mcp__github__search_code", payload)).is_some()
+        }));
+    }
+
+    #[test]
+    fn read_hook_kill_switch_parses_truthy_values() {
+        assert!(read_hook_disabled(Some("1")));
+        assert!(read_hook_disabled(Some(" TRUE ")));
+        assert!(!read_hook_disabled(Some("0")));
+        assert!(!read_hook_disabled(Some("")));
+        assert!(!read_hook_disabled(None));
+    }
+
+    #[test]
+    fn installed_post_tool_use_matcher_covers_read_and_mcp() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&claude_settings_content("/usr/bin/sqz")).unwrap();
+        let post = parsed["hooks"]["PostToolUse"].as_array().unwrap();
+        assert_eq!(post.len(), 1);
+        let matcher = post[0]["matcher"].as_str().unwrap();
+        assert_eq!(matcher, "^(Bash|Read|mcp__.*)$");
+        let command = post[0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(command.contains("hook claude-post"), "got: {command}");
+        // The installed matcher covers the three tool families sqz
+        // compresses, and nothing it should leave alone.
+        for tool in ["Bash", "Read", "mcp__sqz__read_file", "mcp__github__search"] {
+            assert!(matcher_names_tool(matcher, tool), "{matcher} must cover {tool}");
+        }
+        for tool in ["BashOutput", "Grep", "Edit", "mcp", "NotebookEdit"] {
+            assert!(!matcher_names_tool(matcher, tool), "{matcher} must not cover {tool}");
+        }
+    }
+
+    #[test]
+    fn claude_settings_misplaced_hooks_reports_sqz_under_another_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{"type": "command", "command": "/usr/local/bin/sqz hook claude"}]
+                }],
+                "SessionStart": [{
+                    "hooks": [{"type": "command", "command": "/usr/local/bin/sqz resume"}]
+                }],
+                "Notification": [{
+                    "hooks": [{"type": "command", "command": "/usr/local/bin/sqz hook claude"}]
+                }],
+                "Stop": [{
+                    "hooks": [{"type": "command", "command": "notify-send done"}]
+                }]
+            }
+        });
+        std::fs::write(&path, settings.to_string()).unwrap();
+        assert_eq!(
+            claude_settings_misplaced_hooks(&path),
+            vec!["Notification".to_string()]
+        );
     }
 }
-

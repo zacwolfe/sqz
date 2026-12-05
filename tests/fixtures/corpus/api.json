@@ -1,0 +1,535 @@
+{
+  "version": "1.0",
+  "endpoints": [
+    {
+      "path": "/api/v2/admin/0",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 0,
+          "name": "User0",
+          "email": "user0@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 0. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 0",
+            "preferences": {
+              "theme": "light",
+              "language": "zh",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/1",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 1,
+          "name": "User1",
+          "email": "user1@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 1. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 1",
+            "preferences": {
+              "theme": "light",
+              "language": "es",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/2",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 2,
+          "name": "User2",
+          "email": "user2@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 2. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 2",
+            "preferences": {
+              "theme": "auto",
+              "language": "de",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/3",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 3,
+          "name": "User3",
+          "email": "user3@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 3. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 3",
+            "preferences": {
+              "theme": "light",
+              "language": "es",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/4",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 4,
+          "name": "User4",
+          "email": "user4@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 4. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 4",
+            "preferences": {
+              "theme": "auto",
+              "language": "es",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/5",
+      "method": "PATCH",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 5,
+          "name": "User5",
+          "email": "user5@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 5. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 5",
+            "preferences": {
+              "theme": "dark",
+              "language": "ja",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/6",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 6,
+          "name": "User6",
+          "email": "user6@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 6. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 6",
+            "preferences": {
+              "theme": "light",
+              "language": "zh",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/7",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 7,
+          "name": "User7",
+          "email": "user7@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 7. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 7",
+            "preferences": {
+              "theme": "dark",
+              "language": "es",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/8",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 8,
+          "name": "User8",
+          "email": "user8@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 8. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 8",
+            "preferences": {
+              "theme": "light",
+              "language": "en",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/9",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 9,
+          "name": "User9",
+          "email": "user9@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 9. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 9",
+            "preferences": {
+              "theme": "dark",
+              "language": "fr",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/10",
+      "method": "PATCH",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 10,
+          "name": "User10",
+          "email": "user10@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 10. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 0",
+            "preferences": {
+              "theme": "auto",
+              "language": "de",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/11",
+      "method": "DELETE",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 11,
+          "name": "User11",
+          "email": "user11@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 11. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 1",
+            "preferences": {
+              "theme": "light",
+              "language": "ja",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/12",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 12,
+          "name": "User12",
+          "email": "user12@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 12. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 2",
+            "preferences": {
+              "theme": "auto",
+              "language": "es",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/13",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 13,
+          "name": "User13",
+          "email": "user13@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 13. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 3",
+            "preferences": {
+              "theme": "auto",
+              "language": "es",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/14",
+      "method": "GET",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 14,
+          "name": "User14",
+          "email": "user14@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 14. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 4",
+            "preferences": {
+              "theme": "light",
+              "language": "en",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/15",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 15,
+          "name": "User15",
+          "email": "user15@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 15. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 5",
+            "preferences": {
+              "theme": "dark",
+              "language": "zh",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/16",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 16,
+          "name": "User16",
+          "email": "user16@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 16. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 6",
+            "preferences": {
+              "theme": "dark",
+              "language": "fr",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/17",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 17,
+          "name": "User17",
+          "email": "user17@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 17. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 7",
+            "preferences": {
+              "theme": "auto",
+              "language": "zh",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/18",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 18,
+          "name": "User18",
+          "email": "user18@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 18. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 8",
+            "preferences": {
+              "theme": "auto",
+              "language": "zh",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/19",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 19,
+          "name": "User19",
+          "email": "user19@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 19. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 9",
+            "preferences": {
+              "theme": "dark",
+              "language": "de",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/20",
+      "method": "PATCH",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 20,
+          "name": "User20",
+          "email": "user20@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 20. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 0",
+            "preferences": {
+              "theme": "auto",
+              "language": "fr",
+              "notifications": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/21",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 21,
+          "name": "User21",
+          "email": "user21@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 21. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 1",
+            "preferences": {
+              "theme": "light",
+              "language": "fr",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/22",
+      "method": "PUT",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 22,
+          "name": "User22",
+          "email": "user22@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 22. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 2",
+            "preferences": {
+              "theme": "light",
+              "language": "es",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v1/users/23",
+      "method": "POST",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 23,
+          "name": "User23",
+          "email": "user23@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 23. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 3",
+            "preferences": {
+              "theme": "auto",
+              "language": "de",
+              "notifications": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "path": "/api/v2/admin/24",
+      "method": "DELETE",
+      "response": {
+        "status": 200,
+        "data": {
+          "id": 24,
+          "name": "User24",
+          "email": "user24@example.com",
+          "profile": {
+            "bio": "This is the profile description for user 24. It contains detailed information about their interests, work, and personal details that spans multiple lines to increase the file size.",
+            "location": "Location 4",
+            "preferences": {
+              "theme": "light",
+              "language": "fr",
+              "notifications": true
+            }
+          }
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "timestamp": "2023-10-15T10:30:00Z",
+    "version": "1.2.0",
+    "description": "User management API specification with multiple endpoints and comprehensive response schemas."
+  }
+}

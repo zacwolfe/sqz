@@ -34,6 +34,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use sqz_engine::{CacheResult, IntegrationTier};
+use sqz_engine::shell_scan::group_key;
 
 use crate::cli_proxy::{CliProxy, InterceptOptions};
 
@@ -246,13 +247,6 @@ fn command_label(name: &str, input: &serde_json::Value) -> String {
     }
     name.to_string()
 }
-
-/// First whitespace token of a label — the report's grouping key
-/// (`git status` and `git diff` both group under `git`).
-pub fn group_key(label: &str) -> String {
-    label.split_whitespace().next().unwrap_or("(unknown)").to_string()
-}
-
 /// Concatenate the text blocks of a Claude `tool_result` content value,
 /// which is either a plain string or an array of `{type:"text",text}`.
 fn claude_result_text(content: &serde_json::Value) -> String {
@@ -1202,13 +1196,6 @@ mod tests {
         let outputs = extract_tool_outputs(line.as_bytes(), TranscriptFormat::Claude);
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].label, "tool");
-    }
-
-    #[test]
-    fn group_key_takes_first_token() {
-        assert_eq!(group_key("git status --short"), "git");
-        assert_eq!(group_key("Read"), "Read");
-        assert_eq!(group_key(""), "(unknown)");
     }
 
     #[test]

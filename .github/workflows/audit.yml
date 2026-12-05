@@ -1,0 +1,74 @@
+name: Audit
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Setup Python
+        uses: actions/setup-python@65d7f2d534ac1bc67fcd62888c5f4f3d2cb2b236  # v4.7.1
+        with:
+          python-version: '3.10'
+
+      - name: Cache Cargo
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c  # v3.5.0
+        with:
+          path: ~/.cargo
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache Target
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c  # v3.5.0
+        with:
+          path: target
+          key: ${{ runner.os }}-target-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run transcript self-test
+        run: |
+          python3 -I scripts/audit/transcripts.py --self-test
+
+      - name: Verify corpus fixtures current and deterministic
+        run: |
+          python3 -I scripts/audit/gen_corpus.py
+          git diff --exit-code tests/fixtures/corpus/
+
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+
+      - name: Build sqz
+        run: cargo build -p sqz-cli --offline --locked
+
+      - name: Run database audit
+        run: |
+          set -euo pipefail
+          if ! command -v sqlite3 > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y sqlite3
+          fi
+          db="$(mktemp -d)/sessions.db"
+          SQZ_DB_PATH="$db" SQZ_NO_DEDUP=1 ./target/debug/sqz compress \
+            --no-cache < tests/fixtures/corpus/server_log.txt > /dev/null
+          test -s "$db"
+          rows=$(sqlite3 "$db" "SELECT count(*) FROM compression_log;")
+          test "$rows" -ge 1
+          echo "compression_log rows: $rows"
+          report="$(mktemp)"
+          sqlite3 -readonly "$db" < scripts/audit/db_report.sql > "$report"
+          cat "$report"
+          test -s "$report"
+          if grep -Eq 'no such table|no such column|malformed' "$report"; then
+            echo "database report hit a schema error" >&2
+            exit 1
+          fi
+
+      - name: Run corpus audit
+        run: |
+          SQZ_BIN=$PWD/target/debug/sqz sh scripts/audit/corpus.sh

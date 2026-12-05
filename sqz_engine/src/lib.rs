@@ -52,6 +52,7 @@
 //! - [`CompressedContent`] — compression result with token counts and metadata
 
 pub mod adaptive_tree;
+pub mod size_cap;
 pub mod advanced_search;
 pub mod ansi_strip;
 pub mod api_proxy;
@@ -84,10 +85,12 @@ pub mod litm_positioner;
 pub mod mdl_selector;
 pub mod minhash_lsh;
 pub mod ngram_abbreviator;
+pub mod noise_run;
 pub mod opencode_plugin;
 pub mod rle_compressor;
 pub mod simhash;
 pub mod table_compactor;
+pub mod template_collapse;
 pub mod textrank;
 pub mod token_pruner;
 pub mod tool_hooks;
@@ -147,17 +150,19 @@ pub use image_compressor::{ImageCompressor, ImageDescription};
 pub use json_projection::{project_json, ProjectionConfig, ProjectionResult};
 pub use litm_positioner::{ContextSection, LitmPositioner, LitmStrategy, SectionType};
 pub use ngram_abbreviator::{NgramAbbreviator, AbbreviatorConfig, AbbreviationResult};
-pub use rle_compressor::{rle_compress, sliding_window_dedup, RleResult, SlidingWindowResult};
+pub use rle_compressor::{collapse_identical_diff_files, rle_compress, sliding_window_dedup, DiffFoldResult, RleResult, SlidingWindowResult};
 pub use simhash::{simhash, SimHashFingerprint};
 pub use structural_summary::{summarize as structural_summarize, summarize_multi, SummaryConfig, StructuralSummaryResult};
 pub use textrank::{textrank_compress, TextRankConfig, TextRankResult};
 pub use mdl_selector::{select_stages, profile_content, ContentProfile, MdlSelection};
-pub use tool_hooks::{process_hook, process_hook_cursor, process_hook_gemini, process_hook_kiro, process_hook_windsurf, process_hook_copilot, generate_hook_configs, has_sqz_rules, refresh_sqz_rules, remove_sqz_rules, sqz_rules_change, sqz_rules_content, sqz_rules_path, sqz_rules_state, install_tool_hooks, install_tool_hooks_scoped, install_tool_hooks_scoped_filtered, claude_user_settings_path, claude_project_settings_needs_update, remove_claude_global_hook, remove_claude_project_hook, claude_settings_stale, refresh_claude_settings, claude_post_tool_use_target, claude_hooks_compress, PostToolUseTarget, CLAUDE_ALLOW_RULES, copilot_hooks_path, install_copilot_hook, remove_copilot_hook, ci_hooks_path, ci_hook_content, install_ci_hook, remove_ci_hook, canonicalize_tool_name, parse_tool_list, integration_tier, InstallScope, IntegrationTier, ToolFilter, ToolHookConfig, HookScope, HookPlatform, SUPPORTED_TOOL_NAMES};
+pub use tool_hooks::{process_hook, process_hook_cursor, process_hook_gemini, process_hook_kiro, process_hook_windsurf, process_hook_copilot, generate_hook_configs, has_sqz_rules, refresh_sqz_rules, remove_sqz_rules, sqz_rules_change, sqz_rules_content, sqz_rules_path, sqz_rules_state, install_tool_hooks, install_tool_hooks_scoped, install_tool_hooks_scoped_filtered, claude_user_settings_path, claude_project_settings_needs_update, remove_claude_global_hook, remove_claude_project_hook, claude_settings_stale, refresh_claude_settings, claude_post_tool_use_target, claude_hooks_compress, PostToolUseBody, PostToolUseTarget, CLAUDE_ALLOW_RULES, copilot_hooks_path, install_copilot_hook, remove_copilot_hook, ci_hooks_path, ci_hook_content, install_ci_hook, remove_ci_hook, canonicalize_tool_name, parse_tool_list, integration_tier, InstallScope, IntegrationTier, ToolFilter, ToolHookConfig, HookScope, HookPlatform, SUPPORTED_TOOL_NAMES};
 pub use tool_hooks::{
     gemini_settings_has_sqz, gemini_settings_needs_update, merge_sqz_gemini_hook,
     remove_sqz_from_gemini_settings, resolve_sqz_binary, claude_settings_have_sqz_hooks,
     claude_user_hooks_installed, remove_claude_project_hooks_only, sqz_hook_binaries,
     legacy_sqz_hook_files, remove_legacy_sqz_hooks, claude_settings_have_sqz,
+    claude_settings_missing_matchers,
+    claude_settings_misplaced_hooks,
 };
 pub use opencode_plugin::{
     generate_opencode_plugin, install_opencode_plugin, update_opencode_config,
@@ -176,8 +181,9 @@ pub use codex_integration::{
     remove_codex_mcp_config, sqz_guidance, GuidanceBlock, GuidanceChange,
 };
 pub use claude_md_integration::{
-    claude_mcp_config_managed, claude_md_block_outdated, claude_md_guidance_block, claude_md_guidance_state,
-    claude_md_has_guidance, claude_md_path, claude_user_json_path, install_claude_md_guidance,
+    claude_mcp_config_managed, claude_md_block_bytes, claude_md_block_outdated,
+    claude_md_guidance_block, claude_md_guidance_state, claude_md_has_guidance,
+    claude_md_path, claude_user_json_path, install_claude_md_guidance,
     install_claude_mcp_config, refresh_claude_md_guidance, remove_claude_md_guidance,
     remove_claude_mcp_config,
 };
@@ -226,10 +232,10 @@ pub use terse_mode::TerseMode;
 pub use token_counter::TokenCounter;
 pub use types::*;
 pub use preset::{
-    BudgetConfig, CollapseArraysConfig, CompressionConfig, CondenseConfig, CustomTransformsConfig,
-    FlattenConfig, GitDiffFoldConfig, KeepFieldsConfig, ModelConfig, ModelPricingConfig, Preset,
-    PresetHeader, PresetMeta, PresetParser, StripFieldsConfig, StripNullsConfig, TerseLevel,
-    TerseModeConfig, ToolSelectionConfig, TruncateStringsConfig,
+    default_preset_toml, BudgetConfig, CollapseArraysConfig, CompressionConfig, CondenseConfig,
+    CustomTransformsConfig, FlattenConfig, GitDiffFoldConfig, KeepFieldsConfig, ModelConfig,
+    ModelPricingConfig, Preset, PresetHeader, PresetMeta, PresetParser, StripFieldsConfig,
+    StripNullsConfig, TerseLevel, TerseModeConfig, ToolSelectionConfig, TruncateStringsConfig,
 };
 pub use progressive_throttle::{ProgressiveThrottler, ThrottleConfig, ThrottleLevel};
 pub use dashboard::{

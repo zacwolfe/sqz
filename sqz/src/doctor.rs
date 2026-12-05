@@ -121,6 +121,12 @@ pub struct Managed {
     pub missing_binaries: Vec<String>,
     /// Hook files an older sqz wrote that current sqz no longer uses.
     pub legacy_hooks: Vec<String>,
+    /// Claude Code settings files whose sqz hook misses a required
+    /// matcher, as `file (Event Tool)`.
+    pub claude_missing_matchers: Vec<String>,
+    /// Claude Code settings files with a sqz hook under an event sqz does
+    /// not install, as `file (Event)`.
+    pub claude_misplaced_hooks: Vec<String>,
     /// The project's `.gemini/settings.json` is not plain JSON, so `sqz init` won't edit it.
     pub gemini_unparseable: bool,
 }
@@ -239,6 +245,26 @@ pub fn diagnose(tools: &[ToolStatus], activity: &Activity, managed: &Managed) ->
                 managed.missing_binaries.join(", ")
             ),
             fix: Some(format!("{FIX_CMD}   (points them at this sqz binary)")),
+        });
+    }
+    if !managed.claude_missing_matchers.is_empty() {
+        problems.push(Problem {
+            message: format!(
+                "the sqz Claude Code hook never fires for some tools, so their output ships uncompressed: {}",
+                managed.claude_missing_matchers.join(", ")
+            ),
+            fix: Some(format!("{FIX_CMD}   (widens the hook matchers)")),
+        });
+    }
+
+    if !managed.claude_misplaced_hooks.is_empty() {
+        problems.push(Problem {
+            message: format!(
+                "an sqz Claude Code hook sits under an event sqz does not install, so it never fires: {}",
+                managed.claude_misplaced_hooks.join(", ")
+            ),
+            // Moving or deleting a hand-edited entry is the user's call.
+            fix: None,
         });
     }
     if managed.claude_duplicate {
@@ -559,6 +585,45 @@ fn guidance_block_copies(path: &Path, label: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// The sqz `CLAUDE.md` block across the projects sqz has seen: how many
+/// carry it and the size of the largest block (not the sum), because the
+/// doctor line reports a per-session figure, so summing across projects
+/// would overstate it.
+fn claude_md_block_usage(projects: &[PathBuf]) -> (usize, usize) {
+    let blocks: Vec<usize> = projects
+        .iter()
+        .filter_map(|dir| sqz_engine::claude_md_block_bytes(dir))
+        .collect();
+    (blocks.len(), blocks.iter().max().copied().unwrap_or(0))
+}
+
+/// Format the CLAUDE.md block line from the project listing. Split out so the
+/// store-failure arm is testable without a corrupt database.
+fn claude_md_block_line(rows: sqz_engine::Result<Vec<(String, u32, u64)>>) -> String {
+    let projects = match rows {
+        Ok(rows) => rows,
+        Err(e) => return format!("  CLAUDE.md block  cannot check ({e})"),
+    };
+
+    if projects.is_empty() {
+        return "  CLAUDE.md block  in no known project".to_string();
+    }
+
+    let dirs: Vec<PathBuf> = projects
+        .into_iter()
+        .map(|(dir, _, _)| PathBuf::from(dir))
+        .collect();
+    let (count, bytes) = claude_md_block_usage(&dirs);
+    if count == 0 {
+        return "  CLAUDE.md block  in no known project".to_string();
+    }
+    format!(
+        "  CLAUDE.md block  {bytes} bytes in the largest of {count} project{}, ~{} tokens",
+        if count == 1 { "" } else { "s" },
+        approx_tokens(bytes),
+    )
+}
+
 fn print_guidance(label: &str, copies: &[(String, usize)]) {
     let bytes: usize = copies.iter().map(|(_, b)| b).sum();
     let labels: Vec<&str> = copies.iter().map(|(l, _)| l.as_str()).collect();
@@ -719,7 +784,10 @@ fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &
     let missing = missing_hook_binaries(project_dir);
     for path in claude_settings_paths(project_dir) {
         let stale = sqz_engine::claude_settings_stale(&path);
-        if !stale && !missing.iter().any(|(p, _)| *p == path) {
+        let missing_binary = missing.iter().any(|(p, _)| *p == path);
+        let missing_matchers =
+            sqz_engine::claude_settings_missing_matchers(&path);
+        if !claude_settings_need_refresh(stale, missing_binary, &missing_matchers) {
             continue;
         }
         match sqz_engine::refresh_claude_settings(&path, &fallback) {
@@ -768,6 +836,15 @@ fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &
         }
     }
     Ok(())
+}
+
+/// Whether `sqz init` has to rewrite a Claude Code settings file.
+///
+/// A file needs a rewrite when it is stale, when its hook runs a sqz
+/// binary that no longer exists, or when its hook misses a matcher the
+/// current sqz writes.
+fn claude_settings_need_refresh(stale: bool, missing_binary: bool, missing: &[String]) -> bool {
+    stale || missing_binary || !missing.is_empty()
 }
 
 /// The hook and plugin files `sqz init` writes that run a sqz binary.
@@ -825,6 +902,24 @@ fn collect_managed(project_dir: &Path, hook: &ShellHook) -> Managed {
         legacy_hooks: sqz_engine::legacy_sqz_hook_files(project_dir)
             .iter()
             .map(|path| path.display().to_string())
+            .collect(),
+        claude_missing_matchers: claude_settings_paths(project_dir)
+            .iter()
+            .flat_map(|path| {
+                let name = path.display().to_string();
+                sqz_engine::claude_settings_missing_matchers(path)
+                    .into_iter()
+                    .map(move |gap| format!("{name} ({gap})"))
+            })
+            .collect(),
+        claude_misplaced_hooks: claude_settings_paths(project_dir)
+            .iter()
+            .flat_map(|path| {
+                let name = path.display().to_string();
+                sqz_engine::claude_settings_misplaced_hooks(path)
+                    .into_iter()
+                    .map(move |event| format!("{name} ({event})"))
+            })
             .collect(),
         gemini_unparseable: sqz_engine::gemini_settings_needs_update(
             &project_dir.join(".gemini").join("settings.json"),
@@ -949,6 +1044,8 @@ pub fn run(fix: bool) -> i32 {
         print_guidance(&clients.join(", "), &guidance_block_copies(&path, &file));
     }
 
+    println!("{}", claude_md_block_line(store.list_projects()));
+
     // ── Activity ────────────────────────────────────────────────────
     let activity = {
         let stats = store.compression_stats().unwrap_or_default();
@@ -1024,6 +1121,8 @@ mod tests {
             claude_duplicate: false,
             opencode_plugin_stale: false,
             missing_binaries: Vec::new(),
+            claude_missing_matchers: Vec::new(),
+            claude_misplaced_hooks: Vec::new(),
             legacy_hooks: Vec::new(),
             gemini_unparseable: false,
         }
@@ -1354,5 +1453,96 @@ mod tests {
         ] {
             assert_eq!(sqz_engine::integration_tier(name), tier, "{name}");
         }
+    }
+
+    #[test]
+    fn misplaced_claude_hook_is_reported_without_a_fix() {
+        let tools = vec![tool("Claude Code", "claude", Detection::Detected, ConfigScope::Global)];
+        let mut managed = clean();
+        managed.claude_misplaced_hooks =
+            vec!["/home/.claude/settings.json (Notification)".to_string()];
+        let problems = diagnose(&tools, &active(), &managed);
+        let problem = problems
+            .iter()
+            .find(|p| p.message.contains("Notification"))
+            .unwrap_or_else(|| panic!("{problems:?}"));
+        assert!(problem.message.contains("does not install"));
+        assert!(problem.fix.is_none(), "{problems:?}");
+    }
+
+    #[test]
+    fn matcher_gap_makes_settings_need_refresh() {
+        assert!(claude_settings_need_refresh(false, false, &[
+            "PostToolUse Read".to_string()
+        ]));
+        assert!(claude_settings_need_refresh(true, false, &[]));
+        assert!(claude_settings_need_refresh(false, true, &[]));
+        assert!(!claude_settings_need_refresh(false, false, &[]));
+    }
+
+    #[test]
+    fn matcher_gap_is_reported() {
+        let tools = vec![tool("Claude Code", "claude", Detection::Detected, ConfigScope::Global)];
+        let mut managed = clean();
+        managed.claude_missing_matchers = vec!["/home/.claude/settings.json (PostToolUse Read)".to_string()];
+        let problems = diagnose(&tools, &active(), &managed);
+        assert!(problems.iter().any(|p| {
+            p.message.contains("never fires for some tools") &&
+                p.message.contains("PostToolUse Read")
+        }), "{problems:?}");
+    }
+
+    #[test]
+    fn claude_md_block_usage_totals_known_projects() {
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let block = sqz_engine::claude_md_guidance_block("/usr/bin/sqz");
+        let content = format!("intro\n{block}");
+        std::fs::write(one.path().join("CLAUDE.md"), &content).unwrap();
+        let expected = sqz_engine::claude_md_block_bytes(one.path()).unwrap();
+        assert!(expected > 0);
+        let projects = vec![
+            one.path().to_path_buf(),
+            two.path().to_path_buf(),
+            one.path().join("gone"),
+        ];
+        assert_eq!(claude_md_block_usage(&projects), (1, expected));
+        assert_eq!(claude_md_block_usage(&[]), (0, 0));
+    }
+
+    #[test]
+    fn claude_md_block_is_per_project_not_summed() {
+        const BEGIN: &str = "<!-- BEGIN sqz-claude-guidance \
+             (auto-installed by sqz init; remove this block to disable) -->";
+        const END: &str = "<!-- END sqz-claude-guidance -->";
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let small = format!("intro\n{BEGIN}\n\nshort body\n\n{END}\noutro\n");
+        let large = format!(
+            "intro\n{BEGIN}\n\n{}\n\n{END}\noutro\n",
+            "a long body line\n".repeat(6)
+        );
+        std::fs::write(one.path().join("CLAUDE.md"), &small).unwrap();
+        std::fs::write(two.path().join("CLAUDE.md"), &large).unwrap();
+
+        let one_bytes = sqz_engine::claude_md_block_bytes(one.path()).unwrap();
+        let two_bytes = sqz_engine::claude_md_block_bytes(two.path()).unwrap();
+        assert!(one_bytes > 0 && two_bytes > 0);
+        assert_ne!(one_bytes, two_bytes);
+
+        let projects = vec![one.path().to_path_buf(), two.path().to_path_buf()];
+        let (count, reported) = claude_md_block_usage(&projects);
+        assert_eq!(count, 2);
+        assert_eq!(reported, one_bytes.max(two_bytes));
+        assert_ne!(reported, one_bytes + two_bytes);
+    }
+
+    #[test]
+    fn claude_md_block_line_reports_store_errors() {
+        let result = Err(sqz_engine::SqzError::SessionStore(
+            rusqlite::Error::QueryReturnedNoRows));
+        let formatted = claude_md_block_line(result);
+        assert!(formatted.contains("cannot check"));
+        assert!(!formatted.contains("tokens"));
     }
 }

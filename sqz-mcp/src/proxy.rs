@@ -28,7 +28,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sqz_engine::{Result, SqzEngine, SqzError};
+use sqz_engine::{project_json, Result, SqzEngine, SqzError};
 
 const EXPAND_TOOL_NAME: &str = "sqz_expand";
 const HELP_TOOL_NAME: &str = "sqz_tool_help";
@@ -48,12 +48,24 @@ const LAZY_TOOLS_NOTE: &str = " Tool descriptions are shortened to one \
 sentence to save context; call the sqz_tool_help tool with a tool name to \
 read the full original documentation.";
 
+/// What `tools/list` said about one tool's `outputSchema`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchemaState {
+    /// The tool's `tools/list` entry declared an `outputSchema`, so its
+    /// `structuredContent` is contractual and must never be projected.
+    Has,
+    /// `tools/list` described the tool and declared no `outputSchema`, so its
+    /// `structuredContent` may be projected.
+    None,
+}
+
 /// What kind of response we expect for an outstanding request id.
 #[derive(Debug, Clone, PartialEq)]
 enum Pending {
     Initialize,
     ToolsList,
     ToolCall { name: String },
+    ResourceRead,
     Other,
 }
 
@@ -68,6 +80,10 @@ struct ProxyState {
     /// Original tool descriptions captured from tools/list responses,
     /// keyed by tool name. Only populated in lazy mode.
     tool_docs: HashMap<String, String>,
+    /// Per-tool `outputSchema` knowledge from `tools/list`. A tool with no
+    /// entry has never been described, so its `structuredContent` is left
+    /// byte-identical rather than guessed at.
+    tool_schema_state: HashMap<String, SchemaState>,
 }
 
 impl ProxyState {
@@ -85,7 +101,20 @@ impl ProxyState {
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let id = msg.get("id").cloned();
 
+        // A notification that tools list has changed should also clear tool schema state.
+        if method == "notifications/tools/list_changed" {
+            self.tool_schema_state.clear();
+        }
+
         if let Some(id) = id {
+            // A `tools/list` request without a cursor is the first page of a
+            // new cycle. Responses for the remaining pages must merge into
+            // what the earlier pages recorded, so this is the only point that
+            // may drop the map: a paginated list arrives as several responses.
+            if method == "tools/list" && msg.pointer("/params/cursor").is_none() {
+                self.tool_schema_state.clear();
+            }
+
             let kind = match method {
                 "initialize" => Pending::Initialize,
                 "tools/list" => Pending::ToolsList,
@@ -114,6 +143,7 @@ impl ProxyState {
                     }
                     Pending::ToolCall { name }
                 }
+                "resources/read" => Pending::ResourceRead,
                 _ => Pending::Other,
             };
             self.pending.insert(Self::id_key(&id), kind);
@@ -140,6 +170,7 @@ impl ProxyState {
             Pending::Initialize => self.rewrite_initialize(&mut msg),
             Pending::ToolsList => self.rewrite_tools_list(&mut msg),
             Pending::ToolCall { name } => self.rewrite_tool_result(&mut msg, &name),
+            Pending::ResourceRead => self.rewrite_resource_result(&mut msg),
             Pending::Other => {}
         }));
         if rewritten.is_err() {
@@ -170,6 +201,20 @@ impl ProxyState {
         else {
             return;
         };
+        // A declared outputSchema makes structuredContent contractual, so the
+        // set is rebuilt from every list instead of being merged into.
+        for tool in tools.iter() {
+            let Some(name) = tool.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let state = if tool.get("outputSchema").is_some() {
+                SchemaState::Has
+            } else {
+                SchemaState::None
+            };
+            self.tool_schema_state.insert(name.to_string(), state);
+        }
+
         if self.lazy_tools {
             // One sentence per tool; originals stashed for sqz_tool_help.
             // Schemas are untouched — the protocol needs them to call.
@@ -241,6 +286,14 @@ impl ProxyState {
         if is_error {
             return;
         }
+        // Projection is only safe for tools `tools/list` described without an
+        // `outputSchema`; a schema makes the payload contractual, and a tool
+        // that was never described is left alone rather than guessed at.
+        if self.tool_schema_state.get(tool_name) == Some(&SchemaState::None) {
+            self.rewrite_structured_content(msg);
+        }
+
+
         let Some(content) = msg
             .pointer_mut("/result/content")
             .and_then(|c| c.as_array_mut())
@@ -260,6 +313,80 @@ impl ProxyState {
         }
     }
 
+    /// Compress `resources/read` text payloads. The MCP shape is
+    /// `{"contents": [{"uri", "mimeType", "text"}]}`, which the `tools/call`
+    /// path never matches, so without this a whole class of reads ships
+    /// uncompressed.
+    fn rewrite_resource_result(&mut self, msg: &mut serde_json::Value) {
+        let is_error = msg
+            .pointer("/result/isError")
+            .and_then(|e| e.as_bool())
+            .unwrap_or(false);
+        if is_error {
+            return;
+        }
+        let content = if msg.pointer("/result/contents").is_some() {
+            msg.pointer_mut("/result/contents")
+        } else {
+            msg.pointer_mut("/result/content")
+        }
+        .and_then(|c| c.as_array_mut());
+        let Some(content) = content else {
+            return;
+        };
+        for item in content.iter_mut() {
+            // `contents` items carry no `type`; text is identified by the
+            // presence of a `text` field.
+            let is_text = match item.get("type").and_then(|t| t.as_str()) {
+                Some(kind) => kind == "text",
+                None => item.get("text").and_then(|t| t.as_str()).is_some(),
+            };
+            if !is_text {
+                continue;
+            }
+            let Some(text) = item.get("text").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            if let Some(compressed) = self.compress_text(text, "mcp-resource") {
+                item["text"] = serde_json::Value::String(compressed);
+            }
+        }
+    }
+
+    /// Project oversized structuredContent so large tool payloads shrink.
+    /// Errors are left untouched: callers already skip isError results.
+    fn rewrite_structured_content(&self, msg: &mut serde_json::Value) {
+        let Some(sc) = msg.pointer_mut("/result/structuredContent") else {
+            return;
+        };
+        if sc.is_null() {
+            return;
+        }
+        let input = sc.to_string();
+        // Mirror the text path's gates (see pipeline.rs): a payload under
+        // the size floor, routed Safe, or with projection switched off is
+        // shipped untouched.
+        if input.len() <= 100
+            || self.engine.route_compression_mode(&input)
+                == sqz_engine::confidence_router::CompressionMode::Safe
+            || !self.engine.json_projection_enabled()
+        {
+            return;
+        }
+        let mut config = self.engine.projection_config();
+        config.hint_omitted_fields = false;
+        let Ok(result) = project_json(&input, &config) else {
+            return;
+        };
+        if result.fields_removed == 0 {
+            return;
+        }
+        let Ok(projected) = serde_json::from_str(&result.data) else {
+            return;
+        };
+        *sc = projected;
+    }
+
     /// Compress one text payload. Returns `None` to keep the original.
     /// The gating (size, Safe routing, net win) lives in the engine so
     /// `sqz discover --replay` estimates exactly what the proxy does.
@@ -270,7 +397,7 @@ impl ProxyState {
         let _ = self.engine.session_store().log_compression_with_project(
             c.tokens_original,
             c.tokens_compressed,
-            &[],
+            &c.stages,
             &format!("mcp-proxy:{tool_name}"),
             None,
         );
@@ -377,6 +504,7 @@ pub fn run_proxy(
         no_cache,
         lazy_tools,
         tool_docs: HashMap::new(),
+        tool_schema_state: HashMap::new(),
     }));
     let child_stdin = Arc::new(Mutex::new(child_stdin));
 
@@ -465,6 +593,7 @@ mod tests {
                 no_cache: false,
                 lazy_tools: false,
                 tool_docs: HashMap::new(),
+                tool_schema_state: HashMap::new(),
             },
             dir,
         )
@@ -751,6 +880,87 @@ mod tests {
         );
     }
 
+    /// Round-trip an MCP `resources/read` through the proxy and return the
+    /// whole rewritten response. Uses the spec shape: `result.contents`.
+    fn read_resource(state: &mut ProxyState, id: u64, uri: &str, text: &str) -> serde_json::Value {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "resources/read",
+            "params": { "uri": uri }
+        });
+        assert!(state.on_client_message(&req.to_string()).unwrap().is_none());
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {
+                "contents": [{ "uri": uri, "mimeType": "text/plain", "text": text }]
+            }
+        });
+        serde_json::from_str(&state.on_upstream_message(&resp.to_string())).unwrap()
+    }
+
+    #[test]
+    fn resources_read_result_is_compressed() {
+        let (mut state, _dir) = test_state();
+        // Same known-compressible idiom as `repeated_tool_result_becomes_ref`.
+        let big: String = (0..80)
+            .map(|i| format!("issue row {i} status open priority medium assignee nobody\n"))
+            .collect();
+        let resp = read_resource(&mut state, 1, "file:///repo/notes.md", &big);
+        let text = resp
+            .pointer("/result/contents/0/text")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_ne!(
+            text, big,
+            "a resources/read text payload must be compressed, not passed through"
+        );
+        assert!(
+            text.len() < big.len(),
+            "compressed resource text should be shorter: {} vs {}",
+            text.len(),
+            big.len()
+        );
+        assert_eq!(
+            resp.pointer("/result/contents/0/uri")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "file:///repo/notes.md",
+            "the uri must survive the rewrite untouched"
+        );
+    }
+
+    #[test]
+    fn error_resource_reads_pass_verbatim() {
+        let (mut state, _dir) = test_state();
+        let big: String = (0..80)
+            .map(|i| format!("issue row {i} status open priority medium assignee nobody\n"))
+            .collect();
+        let req = serde_json::json!({
+            "jsonrpc": "2.0", "id": 9, "method": "resources/read",
+            "params": { "uri": "file:///repo/missing.md" }
+        });
+        assert!(state.on_client_message(&req.to_string()).unwrap().is_none());
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0", "id": 9,
+            "result": {
+                "isError": true,
+                "contents": [{ "uri": "file:///repo/missing.md", "text": big }]
+            }
+        });
+        let parsed: serde_json::Value =
+            serde_json::from_str(&state.on_upstream_message(&resp.to_string())).unwrap();
+        assert_eq!(
+            parsed
+                .pointer("/result/contents/0/text")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            big,
+            "isError resource reads must be passed through byte-identically"
+        );
+    }
+
     #[test]
     fn tools_list_gets_expand_tool_and_compact_descriptions() {
         let (mut state, _dir) = test_state();
@@ -901,5 +1111,417 @@ mod tests {
             assert!(es.contains(&format!("Runbook for incident class {i}")), "es _source {i}: {es}");
             assert!(notion.contains(&format!("Design note {i}")), "notion title {i}: {notion}");
         }
+    }
+
+    #[test]
+    fn structured_content_projects_bookkeeping_fields() {
+        let (state, _dir) = test_state();
+        let mut msg = bookkeeping_payload();
+        state.rewrite_structured_content(&mut msg);
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["id"], 42);
+        assert_eq!(sc["name"], "Alice");
+        assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
+        assert!(sc.get("_sqz_omitted").is_none(), "hint should be off: {sc}");
+    }
+
+    #[test]
+    fn structured_content_untouched_when_nothing_is_dropped() {
+        let (state, _dir) = test_state();
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            } }
+        });
+        let before = msg.pointer("/result/structuredContent").unwrap().clone();
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(msg.pointer("/result/structuredContent").unwrap(), &before);
+    }
+
+    #[test]
+    fn structured_content_left_alone_when_the_payload_is_null() {
+        let (state, _dir) = test_state();
+        let mut msg = serde_json::json!({ "result": { "structuredContent": null } });
+        state.rewrite_structured_content(&mut msg);
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert!(sc.is_null(), "null payload should stay null: {sc}");
+    }
+
+    #[test]
+    fn structured_content_below_the_size_floor_is_kept() {
+        let (state, _dir) = test_state();
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": { "etag": "abc123" } }
+        });
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(msg.pointer("/result/structuredContent").unwrap()["etag"], "abc123");
+    }
+
+    #[test]
+    fn structured_content_routed_safe_is_kept() {
+        let (state, _dir) = test_state();
+        // Only a bare JSON string can reach the router's Safe branch:
+        // a serialized object starts with `{`, so no risk pattern that
+        // requires a line-start match can fire. The secret line at the
+        // front of the string is what routes it Safe.
+        let secret = "password: hunter2-prod-secret left byte exact by the \
+                      proxy because a secret line routes the payload Safe";
+        let mut msg = serde_json::json!({ "result": { "structuredContent": secret } });
+        let payload = msg.pointer("/result/structuredContent").unwrap().to_string();
+        assert!(payload.len() > 100, "must exceed the size floor: {payload}");
+        assert!(matches!(
+            state.engine.route_compression_mode(&payload),
+            sqz_engine::confidence_router::CompressionMode::Safe
+        ));
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(
+            msg.pointer("/result/structuredContent").unwrap(),
+            &serde_json::json!(secret)
+        );
+    }
+
+    #[test]
+    fn structured_content_kept_when_projection_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("sessions.db");
+        let mut preset = sqz_engine::Preset::default();
+        preset.compression.json_projection = Some(sqz_engine::preset::JsonProjectionConfig {
+            enabled: false, summarize_deep: false, max_depth: 8
+        });
+        let engine = SqzEngine::with_preset_and_store(preset, &store).unwrap();
+        let state = ProxyState {
+            engine,
+            pending: HashMap::new(),
+            compress_descriptions: true,
+            no_cache: false,
+            lazy_tools: false,
+            tool_docs: HashMap::new(),
+            tool_schema_state: HashMap::new(),
+        };
+        let mut msg = bookkeeping_payload();
+        state.rewrite_structured_content(&mut msg);
+        assert_eq!(msg.pointer("/result/structuredContent").unwrap()["etag"], "abc123");
+    }
+
+    #[test]
+    fn structured_content_projected_on_the_happy_path() {
+        let (state, _dir) = test_state();
+        let mut msg = bookkeeping_payload();
+        state.rewrite_structured_content(&mut msg);
+        assert!(msg.pointer("/result/structuredContent").unwrap().get("etag").is_none());
+    }
+
+    fn schema_tools() -> serde_json::Value {
+        serde_json::json!({
+            "result": { "tools": [
+                { "name": "get_weather", "outputSchema": { "type": "object" } },
+                { "name": "list_files" }
+            ]}
+        })
+    }
+
+    fn bookkeeping_payload() -> serde_json::Value {
+        serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        })
+    }
+
+    #[test]
+    fn schema_flags_record_every_listed_tool() {
+        let (mut state, _dir) = test_state();
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+        assert_eq!(state.tool_schema_state.len(), 2);
+        assert_eq!(
+            state.tool_schema_state.get("get_weather"),
+            Some(&SchemaState::Has)
+        );
+        assert_eq!(
+            state.tool_schema_state.get("list_files"),
+            Some(&SchemaState::None)
+        );
+    }
+
+    #[test]
+    fn structured_content_kept_for_tools_with_output_schema() {
+        let (mut state, _dir) = test_state();
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+        let mut msg = bookkeeping_payload();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["id"], 42);
+        assert_eq!(
+            sc["etag"], "abc123",
+            "etag must survive for schema tools: {sc}"
+        );
+    }
+
+    #[test]
+    fn structured_content_projected_for_tools_without_output_schema() {
+        let (mut state, _dir) = test_state();
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+        let mut msg = bookkeeping_payload();
+        state.rewrite_tool_result(&mut msg, "list_files");
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc["id"], 42);
+        assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
+    }
+
+    #[test]
+    fn schema_flags_update_when_a_later_list_drops_the_schema() {
+        let (mut state, _dir) = test_state();
+        let mut first = schema_tools();
+        state.rewrite_tools_list(&mut first);
+        assert_eq!(state.tool_schema_state.len(), 2);
+        // Drive the request layer properly - this triggers the reset in on_client_message
+        let req = serde_json::json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/list" });
+        state.on_client_message(&req.to_string()).unwrap();
+        let mut second = serde_json::json!({
+            "result": { "tools": [ { "name": "get_weather" } ] }
+        });
+        state.rewrite_tools_list(&mut second);
+        // After processing the second tools list, only get_weather should be tracked
+        assert_eq!(state.tool_schema_state.len(), 1);
+        assert_eq!(
+            state.tool_schema_state.get("get_weather"),
+            Some(&SchemaState::None)
+        );
+        let mut msg = bookkeeping_payload();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+        let sc = msg.pointer("/result/structuredContent").unwrap();
+        assert!(sc.get("etag").is_none(), "etag should be dropped: {sc}");
+    }
+
+    #[test]
+    fn two_page_tools_list_with_schema_preserves_structured_content() {
+        let (mut state, _dir) = test_state();
+
+        // First page: get_weather with outputSchema
+        let first_page = serde_json::json!({
+            "result": { "tools": [
+                { "name": "get_weather", "outputSchema": { "type": "object" } }
+            ]}
+        });
+        // A first-page request should not be answered locally
+        assert!(state.on_client_message(r###"{"id":10,"method":"tools/list"}"###).unwrap().is_none());
+        state.rewrite_tools_list(&mut first_page.clone());
+
+        // Second page: list_files without outputSchema (with nextCursor)
+        let second_page = serde_json::json!({
+            "result": { "tools": [
+                { "name": "list_files" }
+            ], "nextCursor": "cursor123"}
+        });
+        // A cursor page must not clear the entries recorded by earlier pages
+        assert!(state.on_client_message(r###"{"id":11,"method":"tools/list","params":{"cursor":"cursor123"}}"###).unwrap().is_none());
+        state.rewrite_tools_list(&mut second_page.clone());
+
+        // Now get_weather should still be tracked with Has schema
+        // Page 2 must merge into page 1 rather than replace it
+        assert_eq!(*state.tool_schema_state.get("get_weather").unwrap(), SchemaState::Has, "page 2 must merge into page 1 rather than replace it");
+        assert_eq!(*state.tool_schema_state.get("list_files").unwrap(), SchemaState::None, "page 2 must merge into page 1 rather than replace it");
+
+        // Test that structuredContent for get_weather is preserved (not projected)
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        });
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+
+        // Assert the entire message is unchanged (byte-identical)
+        assert_eq!(msg, before);
+
+        // Also test list_files result which should have its etag dropped
+        let mut msg2 = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 43, "name": "Bob", "etag": "def456",
+                "description": "Another long description to exceed 100 bytes threshold for structured content path."
+            }}
+        });
+
+        // Clone the message before processing to test whole-message behaviour
+        state.rewrite_tool_result(&mut msg2, "list_files");
+
+        // The list_files result should have its etag dropped but other fields preserved
+        // We need to verify this by checking the structure of the result
+        let sc2 = msg2.pointer("/result/structuredContent").unwrap();
+        assert_eq!(sc2["id"], 43);
+        assert_eq!(sc2["name"], "Bob");
+        assert_eq!(sc2["description"], "Another long description to exceed 100 bytes threshold for structured content path.");
+        assert!(sc2.get("etag").is_none(), "etag should be dropped for list_files without outputSchema");
+    }
+
+    #[test]
+    fn notifications_tools_list_changed_resets_cache() {
+        let (mut state, _dir) = test_state();
+
+        // Seed a schema
+        let mut list = schema_tools();
+        state.rewrite_tools_list(&mut list);
+
+        // Send the notification to reset cache
+        let notification = serde_json::json!({
+            "method": "notifications/tools/list_changed"
+        });
+        assert!(state.on_client_message(&notification.to_string()).unwrap().is_none());
+
+        // After reset, no tools should be tracked
+        assert_eq!(state.tool_schema_state.len(), 0);
+
+        // Now a result for get_weather is left untouched because the reset dropped the schema knowledge
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        });
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+
+        // Assert the entire message is unchanged (byte-identical)
+        assert_eq!(msg, before);
+    }
+
+    #[test]
+    fn unknown_tool_structured_content_preserved() {
+        // No tools listed at all, so no schema tracking
+        let (mut state, _dir) = test_state();
+
+        // A result for an unknown tool should be preserved as-is
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "id": 42, "name": "Alice", "etag": "abc123",
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone."
+            }}
+        });
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
+        state.rewrite_tool_result(&mut msg, "mystery_tool");
+
+        // Assert the entire message is unchanged (byte-identical)
+        assert_eq!(msg, before);
+    }
+
+    #[test]
+    fn schema_bearing_payload_with_empty_arrays_preserved() {
+        // Test that a payload with empty arrays is preserved when tool has outputSchema
+        let (mut state, _dir) = test_state();
+
+        // Seed the schema
+        let mut list = serde_json::json!({
+            "result": { "tools": [
+                { "name": "get_weather", "outputSchema": { "type": "object" } }
+            ]}
+        });
+        state.rewrite_tools_list(&mut list);
+
+        // Extend the payload to exceed 100 bytes so it exercises the structured-content path
+        let mut msg = serde_json::json!({
+            "result": { "structuredContent": {
+                "etag": "abc123",
+                "items": [],
+                "nested": {"tags": [], "ok": true},
+                "description": "This is a long description to ensure the payload exceeds the 100 byte size floor. It needs to be sufficiently long so that the proxy does not skip projection based on size alone. This should push the serialized length over 100 bytes and exercise the structured content path."
+            }}
+        });
+
+        // Verify that the serialized length is greater than 100 bytes
+        let serialized = serde_json::to_string(&msg).unwrap();
+        assert!(serialized.len() > 100, "Serialized payload must exceed 100 bytes to test structured-content path");
+
+        // Clone the message before processing to test whole-message behaviour
+        let before = msg.clone();
+        state.rewrite_tool_result(&mut msg, "get_weather");
+
+        // Assert the entire structuredContent is unchanged (byte-identical)
+        assert_eq!(msg, before);
+    }
+
+    #[test]
+    fn preset_depth_settings_affect_projection() {
+        // Create two engines with different max_depth settings
+        let dir1 = tempfile::tempdir().unwrap();
+        let store1 = dir1.path().join("sessions.db");
+        let mut preset1 = sqz_engine::Preset::default();
+        preset1.compression.json_projection = Some(sqz_engine::preset::JsonProjectionConfig {
+            enabled: true, summarize_deep: true, max_depth: 2
+        });
+        let engine1 = SqzEngine::with_preset_and_store(preset1, &store1).unwrap();
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = dir2.path().join("sessions.db");
+        let mut preset2 = sqz_engine::Preset::default();
+        preset2.compression.json_projection = Some(sqz_engine::preset::JsonProjectionConfig {
+            enabled: true, summarize_deep: true, max_depth: 10
+        });
+        let engine2 = SqzEngine::with_preset_and_store(preset2, &store2).unwrap();
+
+        // Create two states with different engines
+        let mut state1 = ProxyState {
+            engine: engine1,
+            pending: HashMap::new(),
+            compress_descriptions: true,
+            no_cache: false,
+            lazy_tools: false,
+            tool_docs: HashMap::new(),
+            tool_schema_state: HashMap::new(),
+        };
+
+        let mut state2 = ProxyState {
+            engine: engine2,
+            pending: HashMap::new(),
+            compress_descriptions: true,
+            no_cache: false,
+            lazy_tools: false,
+            tool_docs: HashMap::new(),
+            tool_schema_state: HashMap::new(),
+        };
+
+        // Create a deeply nested payload (more than 10 levels) that exceeds the 100 byte floor
+        let mut payload = serde_json::json!({
+            "level1": { "level2": { "level3": { "level4": { "level5": {
+                "level6": { "level7": { "level8": { "level9": { "level10": {
+                    "level11": { "final": "value" }
+                } } } } }
+            } } } } }
+        });
+        for i in 0..40 {
+            payload[format!("record_{i}")] = serde_json::json!({
+                "id": i,
+                "title": "a long descriptive title that pads the payload well past the projection size floor",
+                "body": "a long descriptive body that pads the payload well past the projection size floor",
+                "status": "open"
+            });
+        }
+
+        let mut msg1 = serde_json::json!({
+            "result": { "structuredContent": payload }
+        });
+
+        let mut msg2 = serde_json::json!({
+            "result": { "structuredContent": payload }
+        });
+
+        state1.rewrite_structured_content(&mut msg1);
+        state2.rewrite_structured_content(&mut msg2);
+
+        let result1 = serde_json::to_string(&msg1).unwrap();
+        let result2 = serde_json::to_string(&msg2).unwrap();
+
+        assert_ne!(result1, result2);
     }
 }
