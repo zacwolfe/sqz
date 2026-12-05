@@ -2733,7 +2733,18 @@ fn read_hook_disabled(value: Option<&str>) -> bool {
 fn read_post_tool_use_target(
     response: serde_json::Map<String, serde_json::Value>,
 ) -> Option<PostToolUseTarget> {
-    if read_hook_disabled(std::env::var("SQZ_NO_READ_HOOK").ok().as_deref()) {
+    let disabled = read_hook_disabled(std::env::var("SQZ_NO_READ_HOOK").ok().as_deref());
+    read_post_tool_use_target_with(response, disabled)
+}
+
+/// The same gate with the kill switch as a parameter, so its precedence over
+/// the Read path can be tested without mutating process env: other tests in
+/// this binary call the target function, and env writes would race them.
+fn read_post_tool_use_target_with(
+    response: serde_json::Map<String, serde_json::Value>,
+    disabled: bool,
+) -> Option<PostToolUseTarget> {
+    if disabled {
         return None;
     }
     let file = response.get("file")?.as_object()?;
@@ -5637,6 +5648,23 @@ mod ci_hook_tests {
         assert!(!read_hook_disabled(Some("0")));
         assert!(!read_hook_disabled(Some("")));
         assert!(!read_hook_disabled(None));
+    }
+
+    #[test]
+    fn read_kill_switch_stops_the_read_target() {
+        // Big enough text: only the kill switch can suppress this target.
+        let response = serde_json::json!({"file": {
+            "filePath": "/tmp/big.txt",
+            "content": "x".repeat(READ_HOOK_MIN_CHARS + 10),
+        }})
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(
+            read_post_tool_use_target_with(response.clone(), true).is_none(),
+            "SQZ_NO_READ_HOOK must suppress the Read target even for big text"
+        );
+        assert!(read_post_tool_use_target_with(response, false).is_some());
     }
 
     #[test]
