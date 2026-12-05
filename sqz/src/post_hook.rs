@@ -199,6 +199,10 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
                     proxy.intercept_output_with_options(&target.label, text, mcp_opts)
                 };
                 let compressed = catch_panic(run).ok()?;
+                // Pretty-printed JSON is the lossless lever here: drop the
+                // whitespace outside strings, keeping every key and number
+                // byte for byte.
+                let compressed = strip_json_whitespace(&compressed).unwrap_or(compressed);
                 let saved = before.saturating_sub(compressed.len());
                 saved_total = saved_total.saturating_add(saved);
                 compressed_blocks.push((*idx, compressed));
@@ -241,6 +245,50 @@ fn text_blocks(blocks: &[serde_json::Value]) -> Vec<(usize, String)> {
             is_text.then(|| (idx, text.to_string()))
         })
         .collect()
+}
+
+/// Drop the whitespace that sits outside JSON strings, without
+/// reordering anything. A scanner, not a parse-and-reserialize: this
+/// workspace's `serde_json` has no `preserve_order`, so re-serializing a
+/// `Value` would sort object keys and rewrite numbers. `None` when the
+/// text is not JSON, when nothing would change, or when the candidate
+/// does not parse to a `Value` equal to the original's.
+fn strip_json_whitespace(text: &str) -> Option<String> {
+    let original = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for c in text.chars() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else {
+            match c {
+                '"' => {
+                    in_string = true;
+                    out.push(c);
+                }
+                // Whitespace between tokens carries no meaning in JSON.
+                ' ' | '\t' | '\r' | '\n' => {}
+                _ => out.push(c),
+            }
+        }
+    }
+    if out == *text {
+        return None;
+    }
+    let candidate = serde_json::from_str::<serde_json::Value>(&out).ok()?;
+    if candidate == original {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -545,6 +593,276 @@ mod tests {
         );
         // Nothing to strip, so there is nothing to save and no reply.
         assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+    }
+
+    /// The scanner's own contract: whitespace outside strings drops,
+    /// whitespace inside stays, and anything that is not JSON, already
+    /// minified, or that would change the parsed value stays as is.
+    #[test]
+    fn strip_json_whitespace_is_escape_and_order_safe() {
+        // Whitespace outside strings drops; the candidate parses equal.
+        assert_eq!(
+            strip_json_whitespace("{ \"a\" : 1,\n  \"b\": [1, 2] }").as_deref(),
+            Some("{\"a\":1,\"b\":[1,2]}")
+        );
+        // Already minified: nothing to do.
+        assert_eq!(strip_json_whitespace("{\"a\":1}"), None);
+        // Not JSON at all, so the text is not the hook's to change.
+        assert_eq!(
+            strip_json_whitespace("| a | b |\n| --- | --- |\n| 1 | 2 |"),
+            None
+        );
+        // An escaped quote does not end the string; the space inside it
+        // survives byte for byte.
+        assert_eq!(
+            strip_json_whitespace("{ \"k\": \"say \\\"hi\\\" there\" }").as_deref(),
+            Some("{\"k\":\"say \\\"hi\\\" there\"}")
+        );
+        // A doubled backslash is one escape, so the string stays open and
+        // its spaces survive; a `\uXXXX` sequence carries no whitespace.
+        assert_eq!(
+            strip_json_whitespace("{ \"k\": \"a\\\\ b\", \"u\": \"\\u00e9\" }").as_deref(),
+            Some("{\"k\":\"a\\\\ b\",\"u\":\"\\u00e9\"}")
+        );
+    }
+
+    /// A number keeps its exact digits: the scanner never touches a
+    /// token, so `1.000000000000000000001` comes back byte for byte.
+    #[test]
+    fn strip_json_whitespace_keeps_number_formatting() {
+        assert_eq!(
+            strip_json_whitespace("{\n  \"n\": 1.000000000000000000001\n}").as_deref(),
+            Some("{\"n\":1.000000000000000000001}")
+        );
+    }
+
+    #[test]
+    fn mcp_pretty_json_block_is_minified_in_place() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        // Keys out of alphabetical order on purpose: a parse-and-
+        // reserialize would sort them, the scanner must not.
+        let pretty = format!(
+            "[\n{}\n]",
+            (0..10)
+                .map(|i| format!(
+                    "  {{\n    \"zebra\": \"hello  world {i}\",\n    \"apple\": \"say \\\"hi\\\"\",\n    \"slash\": \"back \\\\ slash\",\n    \"newline\": \"one\\ntwo\",\n    \"unicode\": \"héllo wörld\",\n    \"alpha\": {i}\n  }}"
+                ))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        );
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&pretty)]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let out = &json["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(out["isError"].as_bool(), Some(false), "sibling keys must survive");
+        let got = out["content"][0]["text"].as_str().unwrap();
+
+        let expected = format!(
+            "[{}]",
+            (0..10)
+                .map(|i| format!(
+                    "{{\"zebra\":\"hello  world {i}\",\"apple\":\"say \\\"hi\\\"\",\"slash\":\"back \\\\ slash\",\"newline\":\"one\\ntwo\",\"unicode\":\"héllo wörld\",\"alpha\":{i}}}"
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(got, expected);
+        assert!(got.len() < pretty.len(), "the block must come back smaller");
+        let before: serde_json::Value = serde_json::from_str(&pretty).unwrap();
+        let after: serde_json::Value = serde_json::from_str(got).unwrap();
+        assert_eq!(before, after, "the parsed value must not move");
+        // The key order and the tricky values, byte for byte.
+        let zebra = got.find("\"zebra\"").unwrap();
+        let apple = got.find("\"apple\"").unwrap();
+        assert!(zebra < apple, "key order changed");
+        assert!(got.contains("hello  world 0"), "a space inside a string moved");
+        assert!(got.contains("say \\\"hi\\\""), "an escaped quote moved");
+        assert!(got.contains("back \\\\ slash"), "a backslash pair moved");
+        assert!(got.contains("one\\ntwo"), "an escaped newline moved");
+        assert!(got.contains("héllo wörld"), "non-ASCII text moved");
+    }
+
+    #[test]
+    fn mcp_json_number_survives_byte_identical() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let pretty = format!(
+            "[\n{}\n]",
+            (0..20)
+                .map(|i| format!(
+                    "  {{\n    \"n\": 1.000000000000000000001,\n    \"m\": [{i}, {i}]\n  }}"
+                ))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        );
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&pretty)]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let got = json["hookSpecificOutput"]["updatedToolOutput"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(got.contains("1.000000000000000000001"), "the digits moved");
+        let before: serde_json::Value = serde_json::from_str(&pretty).unwrap();
+        let after: serde_json::Value = serde_json::from_str(got).unwrap();
+        assert_eq!(before, after, "the parsed value must not move");
+    }
+
+    #[test]
+    fn mcp_markdown_table_is_left_alone() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let rows: String = (0..80)
+            .map(|i| format!("| item {i} | active | {i} ms |\n"))
+            .collect();
+        let text = format!("| name | status | time |\n| --- | --- | --- |\n{rows}");
+        assert!(text.len() > 2_000, "fixture below the hook floor");
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&text)]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        // Not JSON, so whitespace removal does not apply, and clean text
+        // saves nothing: no reply.
+        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+    }
+
+    #[test]
+    fn mcp_minified_json_sends_no_reply() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let text = format!(
+            "[{}]",
+            (0..100)
+                .map(|i| format!("{{\"id\":{i},\"name\":\"item {i}\"}}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(text.len() > 2_000, "fixture below the hook floor");
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&text)]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        // Nothing outside a string to drop, so there is nothing to save.
+        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+    }
+
+    #[test]
+    fn mcp_json_block_next_to_an_image_stays_byte_exact() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let pretty = pretty_json_items(10);
+        let image = serde_json::json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="},
+        });
+        let payload = mcp_payload(serde_json::json!([image.clone(), mcp_text_block(&pretty),]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let out = &json["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(out["isError"].as_bool(), Some(false), "sibling keys must survive");
+        let blocks = out["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2, "block count changed");
+        assert_eq!(&blocks[0], &image, "the image block must be byte-identical");
+        let got = blocks[1]["text"].as_str().unwrap();
+        assert_eq!(got, minified_json_items(10));
+    }
+
+    /// The round fixture: `count` objects of the audited shape, written
+    /// out 2-space indented by hand. A hand-written writer, not
+    /// `serde_json::to_string_pretty` on a `Value`, which would sort the
+    /// keys and lose the given order.
+    fn pretty_json_items(count: usize) -> String {
+        let mut out = String::from("[\n");
+        for n in 0..count {
+            out.push_str("  {\n");
+            out.push_str(&format!("    \"id\": {n},\n"));
+            out.push_str(&format!("    \"name\": \"item {n}\",\n"));
+            out.push_str("    \"status\": \"active\",\n");
+            out.push_str("    \"tags\": [\"a\", \"b\"],\n");
+            out.push_str("    \"meta\": {\n");
+            out.push_str("      \"created\": \"2026-01-01\",\n");
+            out.push_str(&format!("      \"owner\": \"team {}\"\n", n % 7));
+            out.push_str("    }\n");
+            out.push_str(if n + 1 < count { "  },\n" } else { "  }\n" });
+        }
+        out.push_str("]\n");
+        out
+    }
+
+    /// The minified mirror of `pretty_json_items`, so a test can pin the
+    /// exact bytes the hook must return.
+    fn minified_json_items(count: usize) -> String {
+        let mut out = String::from("[");
+        for n in 0..count {
+            if n > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"id\":{n},\"name\":\"item {n}\",\"status\":\"active\",\"tags\":[\"a\",\"b\"],\"meta\":{{\"created\":\"2026-01-01\",\"owner\":\"team {}\"}}}}",
+                n % 7
+            ));
+        }
+        out.push(']');
+        out
+    }
+
+    /// The fixture the round asks to measure: a bare-array MCP result
+    /// holding a 2-space-indented JSON array of 200 objects. The
+    /// before/after byte counts printed here are the numbers recorded in
+    /// the commit body.
+    #[test]
+    fn mcp_json_fixture_200_objects_is_minified() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let text = pretty_json_items(200);
+        let payload = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__github__search_code",
+            "tool_response": [mcp_text_block(&text)],
+        })
+        .to_string();
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let out = &json["hookSpecificOutput"]["updatedToolOutput"];
+        assert!(out.is_array(), "the array shape must survive: {out}");
+        let blocks = out.as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        let got = blocks[0]["text"].as_str().unwrap();
+
+        assert!(got.len() < text.len(), "the block must come back smaller");
+        let before: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let after: serde_json::Value = serde_json::from_str(got).unwrap();
+        assert_eq!(before, after, "the parsed value must not move");
+        assert_eq!(got, minified_json_items(200), "unexpected minified form");
+        println!("mcp json fixture: {} -> {} bytes", text.len(), got.len());
     }
 
     /// A realistic ~40KB coloured log: per-line colour codes, a timestamp,
