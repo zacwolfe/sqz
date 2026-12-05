@@ -501,7 +501,7 @@ with the same hash gets the note written into `file.content`, the only field
 the hook changes:
 
 ```
-[sqz] /tmp/e2e/sample.txt is unchanged since your last Read of it in this conversation (60 lines, sha256 69f78501f631). Its text is above. To see it again, Read it again.
+[sqz] /tmp/sqz-save3/e2e/sample.txt is unchanged since your last Read of it in this conversation (60 lines, sha256 69f78501f631). Its text is above. To see it again, Read it again.
 ```
 
 The cycle is full, stub, full, stub: a stubbed read sets a flag, so the next
