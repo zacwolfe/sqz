@@ -151,6 +151,7 @@ same way. A fixture not listed did not move.
 | 12b | `dbed16e` | none; a test: a settings file written by an older `init` still matches only `Bash`, so the hook never fires for a `Read` until `sqz init` refreshes the matcher |
 | 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk`, and a 200-object JSON array goes 33983 -> 22381 bytes in `post_hook::tests::mcp_json_fixture_200_objects_is_minified` |
 | 14 | `23a1324` | none of the ten; the CLAUDE.md guidance block `sqz init` writes goes 4257 -> 969 bytes, 1064 -> 242 tokens |
+| 15 | `0e30767` | none of the ten; a repeat `Read` of an unchanged 3,891-byte file answers with a 180-byte note instead of the text, 92.5% saved per repeat (round 3, sqz/src/post_hook.rs, sqz_engine/src/session_store.rs) |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
 `pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
@@ -488,6 +489,49 @@ three installed variants (969, 981, 954 bytes).
 Limitations: it refreshes only when `sqz init` rewrites the block. The saving is
 not one-time: the block rides in every request, so 1064 - 242 = 822 fewer tokens
 are paid back on every request in the session.
+
+### 15 A repeat `Read` is answered with a note instead of its text
+
+Round 3 turned the repeat-read ceiling into a hook, off by default. With
+`SQZ_READ_DEDUP=1` (or `true`, any case; anything else off) the `Read` post
+hook stores a `read_seen` row keyed by session, agent, path, offset and limit
+with the sha256 of `file.content`; agent is empty when absent, and offset and
+limit are -1 when the read had no window. A read whose key already exists
+with the same hash gets the note written into `file.content`, the only field
+the hook changes:
+
+```
+[sqz] /tmp/e2e/sample.txt is unchanged since your last Read of it in this conversation (60 lines, sha256 69f78501f631). Its text is above. To see it again, Read it again.
+```
+
+The cycle is full, stub, full, stub: a stubbed read sets a flag, so the next
+read returns the text in full and clears it. That is the escape hatch, since
+`expand` cannot replace the note and the note is not a `§ref`. A file that
+changes by one byte has a different hash, so the next read returns the whole
+file and re-registers the row. PreCompact clears the conversation rows, so a
+read after compaction is full text again. Rows older than seven days are
+purged on the next upsert, and each stub writes a `compression_log` row with
+stage `read_dedup`.
+
+Measured at `0e30767` on the built binary: the fixture tool result is 3,891
+bytes over 60 lines, the note is 180 bytes, the hook reply is 365 bytes, and
+the replacement result is 290 bytes. That is 3,601 bytes saved per repeat at
+92.5%, or 95.4% when only the note is counted.
+
+Limitations: off by default; exact match only, so any byte change sends the
+whole file; the key is the read window, so the same file at another offset or
+limit does not dedup; a read with no session_id or a failing store passes
+through unchanged; results under 2,000 characters never reach the table; and
+the cross-session copies in the ceiling table are out of reach because the
+key ends with the conversation.
+
+Acceptance: with the flag unset both reads go through unchanged and no rows
+are written; a one-line edit sends the full file; after PreCompact drops the
+rows the next read re-registers; `SQZ_READ_DEDUP=1` with `SQZ_NO_READ_HOOK=1`
+sends both reads full and writes no rows, because the read target returns
+None before the dedup branch (test `read_kill_switch_stops_the_read_target`);
+and the real `~/.sqz/sessions.db` was never written, because every run set
+`SQZ_DB_PATH` to a scratch file.
 
 ## Evidence the fixes are working
 
@@ -909,9 +953,13 @@ assume the rounds above exhausted the list.
 - Key, field, or row removal from JSON: the minifier removes whitespace only, so
   a payload whose size is in its names or its rows does not shrink.
 - Truncation of oversized results: hook rewrites never truncate.
-- A repeat-read cache: the ceiling is measured above, but no cache was built and
-  `Read` results still cannot come back as a `§ref`.
-- A stub-hook audit of the hook's own overhead: never run.
+- A repeat-read cache: built in savings round 3 as an opt-in stub table; the
+  design and the measured 92.5% saving per repeat are in "### 15 A repeat
+  `Read` is answered with a note instead of its text". `Read` results still
+  cannot come back as a `§ref`, because the note is not one.
+- A stub-hook audit of the hook's own overhead: still not run. Round 3
+  measured the stub's saving per repeat on a fixture, which bounds what the
+  audit was for but not the hook's own cost.
 - A post-fix replay of recorded MCP results: the saving is measured on one
   synthetic fixture rather than on the corpus.
 
@@ -949,6 +997,15 @@ would have recorded what each hook invocation costs against the bytes it saves.
 It was dropped rather than deferred. The corpus above already measures what the
 hook compresses, and a stub that exits immediately would have measured
 interpreter startup, not the token cost the figure needs.
+
+Round 3 built the repeat-read stub this table points at, opt-in behind
+`SQZ_READ_DEDUP=1`, and measured it on a fixture rather than by replaying the
+corpus: a 3,891-byte, 60-line `Read` result is answered by a 365-byte hook
+reply whose replacement result is 290 bytes, 92.5% saved per repeat. That
+reaches the 415-call, 1,276,454-token in-session row above. It does not reach
+the 472-call, 1,684,496-token cross-session row, because the cache key ends
+with the conversation. The design and limits are in "### 15 A repeat `Read`
+is answered with a note instead of its text".
 
 ## Untapped opportunities (261129 survey)
 
