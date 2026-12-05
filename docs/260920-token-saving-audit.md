@@ -33,11 +33,11 @@ A repeat read that returns a `§ref:HASH§` costs about 13 tokens, so the upper
 bound on recoverable tokens is about 1.32M, or 15.9% of context. Those are upper
 bounds: they assume every repeat returned identical bytes and that no client
 behavior limits the saving. The repeat count is now kept inside one transcript
-and cross-session identical reads are reported separately; the shares above were
-counted across the merged corpus, so they include a file read once in each of
-several sessions. The counting rule was corrected afterwards by 253383e, but
-the figures above were not re-measured: on 2026-12-04 the audit reported no
-transcripts, because the raw transcripts are no longer on this machine
+and cross-session identical reads are reported separately, so the shares above,
+counted across the merged corpus, include a file read once in each of several
+sessions. Re-running the audit under that rule on 2026-12-04 (253383e) found
+724 repeat reads worth 933,539 tokens, of which 277 were identical reads worth
+455,124 tokens and 172 were cross-transcript copies worth 513,663 tokens
 (6dffc0b, 253383e, scripts/audit/transcripts.py).
 
 ## The tail dominates the average
@@ -781,7 +781,12 @@ the host or the protocol, not another pipeline stage.
 - MCP `structuredContent` is projected only when `tools/list` described the tool and declared no `outputSchema`; a declared schema makes the payload contractual, and a tool that was never described is left byte-identical (33d72c9, a511cfb, 3b4eaba, sqz-mcp/src/proxy.rs).
 - `Read` results are answered losslessly: only `file.content` is replaced, escape bytes are the only thing removed, `keeps_every_line` refuses any reply where a line moved, and structured data (`json`/`jsonc`/`jsonl`/`ndjson`/`yaml`/`yml`/`toml`/`ini`/`csv`/`tsv`/`xml`, or JSON content) is left byte exact (b22c4db, 6312d8b).
 - `sqz doctor` reports a Claude settings file that installs the hook without a required matcher, and stays quiet when no sqz hook is present at all (1ed3238, 1000200, sqz_engine/src/tool_hooks.rs).
-- `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its context overhead section, as bytes and as an estimated token count, and names how many projects carry it (0dba560, 9300504, sqz/src/doctor.rs). The figure is the size of the largest block it found, not a sum across projects.
+- `sqz doctor` also counts the Claude Code `CLAUDE.md` guidance block in its
+  context overhead section, as bytes and as an estimated token count, and names
+  how many projects carry it (0dba560, 9300504, sqz/src/doctor.rs). The figure
+  is the size of the largest block it found, not a sum across projects: the
+  largest was 4,298 bytes, about 1,075 tokens, across 12 projects, measured on
+  2026-12-02 against a copy of the database in /tmp.
 - `looks_like_git_diff` accepts `diff --cc` and `diff --combined` headers and treats `@@@ -` as a hunk marker once a `---`/`+++` pair has been seen, while still refusing prose that quotes a single hunk header (082c714, sqz_engine/src/pipeline.rs).
 - The identical-change fold runs on the raw payload before the stage loop, so it fires on a real multi-file diff instead of on bodies the context folder already collapsed, and the fold's own marker lines count as changed lines (17d47d2, sqz_engine/src/pipeline.rs).
 - The verifier reads every frame marker on a line and counts one as a declared
@@ -819,8 +824,8 @@ the host or the protocol, not another pipeline stage.
   progress output because it carries an `H:MM:SS` clock and three or more
   numeric fields, so a capture of meter readings joined by carriage returns
   survives whole instead of collapsing to its last row, and the verifier now
-  demands whole-line survival for that frame (sqz_engine/src/noise_run.rs,
-  sqz_engine/src/verifier.rs).
+  demands whole-line survival for that frame (49e05f1,
+  sqz_engine/src/noise_run.rs, sqz_engine/src/verifier.rs).
 - The identical-row fold refuses rows that carry a comma or tab anywhere, or a
   semicolon that is not merely line-terminating, because those mark delimited
   record fields that a whitespace-token comparison cannot see (e234b6f,
