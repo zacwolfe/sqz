@@ -1,7 +1,9 @@
 //! Claude Code PostToolUse: shrink the results the PreToolUse rewrite
-//! left alone. That is Bash output, and `Read` file content — for a
-//! read, only `file.content` is replaced, because the rest of the
-//! payload feeds Claude Code's edit tracking.
+//! left alone. That is Bash output, `Read` file content, and MCP
+//! results. For a read, only `file.content` is replaced, because the
+//! rest of the payload feeds Claude Code's edit tracking; for MCP, only
+//! the `type: "text"` blocks inside `content` are replaced, so image
+//! blocks and every sibling key survive byte exact.
 
 use crate::cli_proxy::{catch_panic, CliProxy, InterceptOptions};
 use sqz_engine::PostToolUseBody;
@@ -33,10 +35,7 @@ fn is_structured_read(path: &str, text: &str) -> bool {
 /// A Read result feeds Claude Code's edit tracking, so only `file.content`
 /// may change; `filePath`, `numLines`, `startLine`, `totalLines` and the
 /// outer `type` must survive untouched.
-fn write_back_read(
-    response: &mut serde_json::Map<String, serde_json::Value>,
-    text: String,
-) -> bool {
+fn write_back_read(response: &mut serde_json::Value, text: String) -> bool {
     let file = response.get_mut("file").and_then(|f| f.as_object_mut());
     let Some(file) = file else {
         return false;
@@ -58,6 +57,25 @@ fn keeps_every_line(original: &str, compressed: &str) -> bool {
     original_lines.iter().zip(&compressed_lines).all(|(orig, got)| {
         *orig == *got || crate::vizit::strip_ansi(orig) == *got
     })
+}
+
+/// Replace the `text` of one content block, wherever the blocks live:
+/// directly in a bare array response, or under `content` in an object.
+/// Only `text` changes; the block keeps its `type` and every other key.
+fn write_back_block(response: &mut serde_json::Value, idx: usize, text: String) -> bool {
+    let blocks = match response {
+        serde_json::Value::Array(arr) => Some(arr),
+        serde_json::Value::Object(obj) => obj.get_mut("content").and_then(|c| c.as_array_mut()),
+        _ => None,
+    };
+    let Some(blocks) = blocks else {
+        return false;
+    };
+    let Some(block) = blocks.get_mut(idx).and_then(|b| b.as_object_mut()) else {
+        return false;
+    };
+    block.insert("text".to_string(), serde_json::Value::String(text));
+    true
 }
 
 /// The hook's JSON reply, or `None` to leave the result as it is.
@@ -96,7 +114,7 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
                 let compressed = catch_panic(run).ok()?;
                 let saved = before.saturating_sub(compressed.len()) / 4;
                 if saved >= MIN_SAVING_TOKENS {
-                    response.insert(field.to_string(), compressed.into());
+                    response[field] = compressed.into();
                     changed = true;
                 }
             }
@@ -148,6 +166,55 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
                 }
             }
         }
+        PostToolUseBody::McpText => {
+            // MCP results carry their text in `content` blocks, and a
+            // block may be an image or another non-text type that must
+            // survive byte exact. The lossless pipeline (ANSI stripping
+            // and custom transforms only) is the same one the Read path
+            // uses: no line moves, nothing is condensed away.
+            let mcp_opts = InterceptOptions {
+                lossless: true,
+                abbreviate: false,
+                ..opts
+            };
+            // Collect first, rewrite after: the response is mutated in
+            // place, and no borrow of it may outlive that.
+            let texts: Vec<(usize, String)> = match &response {
+                serde_json::Value::Object(obj) => obj
+                    .get("content")
+                    .and_then(|c| c.as_array())
+                    .map(|blocks| text_blocks(blocks))
+                    .unwrap_or_default(),
+                serde_json::Value::Array(blocks) => text_blocks(blocks),
+                _ => Vec::new(),
+            };
+            let mut compressed_blocks = Vec::new();
+            let mut saved_total = 0usize;
+            for (idx, text) in &texts {
+                if text.is_empty() {
+                    continue;
+                }
+                let before = text.len();
+                let run = || {
+                    proxy.intercept_output_with_options(&target.label, text, mcp_opts)
+                };
+                let compressed = catch_panic(run).ok()?;
+                let saved = before.saturating_sub(compressed.len());
+                saved_total = saved_total.saturating_add(saved);
+                compressed_blocks.push((*idx, compressed));
+            }
+            // The saving is judged on the whole result, not one block:
+            // a payload of several small savings is still worth a reply.
+            if saved_total / 4 >= MIN_SAVING_TOKENS {
+                let mut wrote_all = true;
+                for (idx, compressed) in compressed_blocks {
+                    if !write_back_block(&mut response, idx, compressed) {
+                        wrote_all = false;
+                    }
+                }
+                changed = wrote_all;
+            }
+        }
     }
     if !changed {
         return None;
@@ -159,6 +226,21 @@ fn claude_post_tool_use_with(input: &str, proxy: &CliProxy) -> Option<String> {
         }
     });
     serde_json::to_string(&reply).ok()
+}
+
+/// The `text` of every `type: "text"` block, with its index. Blocks of
+/// any other type, and text blocks whose `text` is not a string, are
+/// skipped: they are not the hook's to rewrite.
+fn text_blocks(blocks: &[serde_json::Value]) -> Vec<(usize, String)> {
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, block)| {
+            let is_text = block.get("type").and_then(|t| t.as_str()) == Some("text");
+            let text = block.get("text").and_then(|t| t.as_str())?;
+            is_text.then(|| (idx, text.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -343,5 +425,161 @@ mod tests {
             "\x1b[31mred\x1b[0m\nplain\n",
             "red\nplain\n"
         ));
+    }
+
+    /// An MCP payload the engine accepts: a response object whose
+    /// `content` holds the given blocks.
+    fn mcp_payload(blocks: serde_json::Value) -> String {
+        let payload = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__github__search_code",
+            "tool_response": {"content": blocks, "isError": false},
+        });
+        serde_json::to_string(&payload).unwrap()
+    }
+
+    fn mcp_text_block(text: &str) -> serde_json::Value {
+        serde_json::json!({"type": "text", "text": text})
+    }
+
+    #[test]
+    fn mcp_reply_rewrites_only_text_blocks() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let first = ansi_lines(200);
+        let last = ansi_lines(200);
+        let image = serde_json::json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="},
+        });
+        let payload = mcp_payload(serde_json::json!([
+            mcp_text_block(&first),
+            image.clone(),
+            mcp_text_block(&last),
+        ]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+
+        let reply = claude_post_tool_use_with(&payload, &proxy);
+        let reply = reply.expect("ANSI-laden MCP result saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(
+            json["hookSpecificOutput"]["hookEventName"].as_str(),
+            Some("PostToolUse")
+        );
+        let out = &json["hookSpecificOutput"]["updatedToolOutput"];
+        assert_eq!(out["isError"].as_bool(), Some(false), "sibling keys must survive");
+        let blocks = out["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3, "block count changed");
+        assert_eq!(&blocks[1], &image, "the image block must be byte-identical");
+        assert_eq!(blocks[0]["type"].as_str(), Some("text"));
+        assert_eq!(blocks[2]["type"].as_str(), Some("text"));
+        // Line-for-line ANSI stripping, the same contract as the Read path.
+        let got0 = blocks[0]["text"].as_str().unwrap();
+        let got2 = blocks[2]["text"].as_str().unwrap();
+        let before: Vec<&str> = first.split('\n').collect();
+        let after: Vec<&str> = got0.split('\n').collect();
+        assert_eq!(before.len(), after.len(), "line count changed");
+        for (i, (orig, line)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(crate::vizit::strip_ansi(orig), *line, "line {i}");
+        }
+        assert!(!got0.contains('\x1b') && !got2.contains('\x1b'), "an escape survived");
+    }
+
+    #[test]
+    fn mcp_bare_array_reply_stays_an_array() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let text = ansi_lines(200);
+        let payload = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "mcp__github__search_code",
+            "tool_response": [mcp_text_block(&text)],
+        })
+        .to_string();
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let out = &json["hookSpecificOutput"]["updatedToolOutput"];
+        assert!(out.is_array(), "the array shape must survive: {out}");
+        let blocks = out.as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert!(!blocks[0]["text"].as_str().unwrap().contains('\x1b'));
+    }
+
+    #[test]
+    fn mcp_result_under_the_saving_floor_is_left_alone() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        // Three ANSI lines: 27 escape bytes, 6 tokens, under the floor.
+        let text = "\x1b[32mok\x1b[0m\n".repeat(3);
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&text)]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+    }
+
+    #[test]
+    fn mcp_clean_text_saves_nothing_and_is_left_alone() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let text: String = (0..60)
+            .map(|i| format!("line {i}: {}\n", "word ".repeat(12)))
+            .collect();
+        assert!(text.len() > 2_000, "fixture below the hook floor");
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&text)]));
+        assert!(
+            sqz_engine::claude_post_tool_use_target(&payload).is_some(),
+            "payload rejected before the hook ran"
+        );
+        // Nothing to strip, so there is nothing to save and no reply.
+        assert!(claude_post_tool_use_with(&payload, &proxy).is_none());
+    }
+
+    /// A realistic ~40KB coloured log: per-line colour codes, a timestamp,
+    /// a level, and a request id. The before/after byte counts printed by
+    /// this test are the saving recorded in the commit body.
+    #[test]
+    fn mcp_realistic_ansi_output_is_shrunk() {
+        std::env::remove_var("SQZ_NO_MCP_HOOK");
+        let dir = TempDir::new().unwrap();
+        let proxy = test_proxy(&dir);
+        let text: String = (0..350)
+            .map(|i| {
+                format!(
+                    "\x1b[36m[2026-01-01T00:{:02}:{:02}Z]\x1b[0m \x1b[32mINFO\x1b[0m service.api: handled request id={} in {}ms\n",
+                    i / 60 % 60,
+                    i % 60,
+                    i,
+                    i % 977
+                )
+            })
+            .collect();
+        assert!(
+            (30_000..60_000).contains(&text.len()),
+            "fixture must stay near 40KB, got {}",
+            text.len()
+        );
+        let payload = mcp_payload(serde_json::json!([mcp_text_block(&text)]));
+        let reply = claude_post_tool_use_with(&payload, &proxy).expect("saved nothing");
+        let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let blocks = json["hookSpecificOutput"]["updatedToolOutput"]["content"]
+            .as_array()
+            .unwrap();
+        let got = blocks[0]["text"].as_str().unwrap();
+        assert!(!got.contains('\x1b'), "an escape survived");
+        assert_eq!(text.split('\n').count(), got.split('\n').count(), "line count changed");
+        println!("mcp ansi fixture: {} -> {} bytes", text.len(), got.len());
     }
 }
