@@ -150,7 +150,7 @@ same way. A fixture not listed did not move.
 | 12 | `93308d2` | none of the ten; a `Read` result is file content, not command output |
 | 12b | `dbed16e` | none; a test: a settings file written by an older `init` still matches only `Bash`, so the hook never fires for a `Read` until `sqz init` refreshes the matcher |
 | 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk` |
-| 14 | `23a1324` | none of the ten; the installed CLAUDE.md guidance block goes 4257 -> 969 bytes, 1064 -> 242 tokens |
+| 14 | `23a1324` | none of the ten; the CLAUDE.md guidance block `sqz init` writes goes 4257 -> 969 bytes, 1064 -> 242 tokens |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
 `pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
