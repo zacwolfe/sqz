@@ -135,8 +135,8 @@ fn meter_row_survives_among_percentage_frames() {
 /// collapse may fire and no frame marker may appear.
 #[test]
 fn csv_rows_joined_by_carriage_returns_survive() {
-    // The R6 `lf.csv` row shape: every row differs from the last only in its
-    // digits, the shape the deleted collapse rules folded away.
+    // Every row differs from the last only in its digits, the shape the
+    // deleted collapse rules folded away.
     let mut input = String::from("id,name,amount");
     for i in 1..=59 {
         input.push_str(&format!("\r{i},customer_{i},{}.50", i * 3));

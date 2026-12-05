@@ -745,10 +745,11 @@ mod tests {
 
     /// Pins the tslog shape: clock-and-count rows that differ only in their
     /// digits, the shape both deleted rules collapsed, so the capture must
-    /// survive whole.
+    /// survive whole. Every row has the same digit widths, so a digit-only
+    /// comparison sees identical frames.
     #[test]
     fn tslog_rows_are_not_collapsed() {
-        let input = "00:00:01 42 17 1\r00:00:02 42 17 2\r00:00:03 42 17 3\r00:00:04 42 17 4\r00:00:05 42 17 5\r00:00:06 42 17 6\r00:00:07 42 17 7\r00:00:08 42 17 8\r00:00:09 42 17 9\r00:00:10 42 17 10\n";
+        let input = "00:00:01 42 17 1\r00:00:02 42 17 2\r00:00:03 42 17 3\r00:00:04 42 17 4\r00:00:05 42 17 5\r00:00:06 42 17 6\r00:00:07 42 17 7\r00:00:08 42 17 8\r00:00:09 42 17 9\n";
         let result = collapse_noise_runs(input, 4).expect("stage runs");
         assert_eq!(result.frames_collapsed, 0);
         assert_eq!(result.text, input);
