@@ -17,11 +17,10 @@
 /// - Codex: only supports deny in PreToolUse; updatedInput is parsed but ignored
 /// - Windsurf: no documented hook API; uses .windsurfrules prompt-level guidance
 /// - Cline: PreToolUse cannot rewrite commands; uses .clinerules prompt-level guidance
-/// - Cursor: beforeShellExecution can't replace the command, and preToolUse
-///   can only together with a permission decision, where "allow" would skip
-///   Cursor's own approval. Uses .cursor/rules/sqz.mdc prompt-level guidance
-///   instead; `sqz hook cursor` prints nothing and exits 1, which Cursor
-///   treats as a failed hook, so its normal approval applies.
+/// - Cursor: imports Claude Code's hook config and runs `sqz hook claude`
+///   before every Shell call, applying the rewrite above (audit finding 1).
+///   The separate `cursor` subcommand serves Cursor's native hook format
+///   and is unrelated to this path.
 
 use std::path::{Path, PathBuf};
 
@@ -157,7 +156,9 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
     }
 
     // Claude Code uses "tool_name" + "tool_input" (official docs).
-    // Cursor uses "hook_event_name": "beforeShellExecution" with "command" at top level.
+    // Cursor's preToolUse payload carries ids and "cursor_version" at the
+    // top level, with the command inside "tool_input" next to "cwd" and
+    // sometimes "timeout" (audit finding 6).
     // Some older references show "toolName" + "toolCall" — accept all.
     let tool_name = parsed
         .get("tool_name")
@@ -191,7 +192,8 @@ fn process_hook_for_platform(input: &str, platform: HookPlatform) -> Result<Stri
     }
 
     // Claude Code puts command in tool_input.command (official docs).
-    // Cursor puts command at top level: { "command": "git status" }.
+    // Cursor does the same, with cwd and sometimes timeout beside it
+    // (audit finding 6).
     // Windsurf puts command in tool_info.command_line.
     // Some older references show toolCall.command — accept all.
     let command = parsed
@@ -604,14 +606,14 @@ pub fn generate_hook_configs(sqz_path: &str) -> Vec<ToolHookConfig> {
             config_content: claude_settings_content(sqz_path_raw),
             scope: HookScope::Project,
         },
-        // Cursor — beforeShellExecution hook can only allow/deny/ask; it
-        // does NOT support rewriting the command via `updated_input` or any
-        // other field (verified against Cursor's documented schema via
-        // GitButler's deep-dive and Cupcake's reference, plus an empirical
-        // trace against cursor-agent 2026.04.14-ee4b43a). We use the modern
-        // .cursor/rules/*.mdc format (legacy .cursorrules is deprecated per
-        // docs.cursor.com/en/context/rules). `alwaysApply: true` guarantees
-        // the rule loads for every agent interaction.
+        // Cursor — its native beforeShellExecution hook can only
+        // allow/deny/ask, but Cursor imports Claude Code's hook config and
+        // runs `sqz hook claude` before every Shell call, applying the
+        // rewrite above (audit finding 1). The rules file covers the native
+        // path: we use the modern .cursor/rules/*.mdc format (legacy
+        // .cursorrules is deprecated per docs.cursor.com/en/context/rules).
+        // `alwaysApply: true` guarantees the rule loads for every agent
+        // interaction.
         ToolHookConfig {
             tool_name: "Cursor".to_string(),
             config_path: PathBuf::from(".cursor/rules/sqz.mdc"),
