@@ -2605,11 +2605,23 @@ fn runs_in_background(parsed: &serde_json::Value) -> bool {
 /// anything: one sets a shell option, the other reads stdin.
 pub const CLAUDE_ALLOW_RULES: [&str; 2] = ["Bash(set -o pipefail)", "Bash(sqz compress --cmd *)"];
 
+/// Whether this hook input came from Cursor. Cursor puts a string
+/// `cursor_version` at the top level of every preToolUse payload, and
+/// Claude Code never does (audit finding 6).
+fn is_cursor_input(parsed: &serde_json::Value) -> bool {
+    parsed.get("cursor_version").and_then(|v| v.as_str()).is_some()
+}
+
 /// Claude Code checks permissions against the rewritten command, so a
 /// rewrite must not make an allowed command prompt. Outside bypass mode
 /// that holds only for the ungrouped form, and only once the user has
 /// allowed its extra parts; grouped commands are judged too complex to
 /// match any rule. Everything else is left alone.
+///
+/// Cursor input has no allow rules to protect and its approval check runs
+/// on the original command, so a rewrite there can't make an allowed
+/// command prompt either: Cursor input takes the bypass path (audit
+/// findings 3 and 4).
 fn claude_rewrite(
     parsed: &serde_json::Value,
     command: &str,
@@ -2618,6 +2630,7 @@ fn claude_rewrite(
     shell: crate::shell_scan::Shell,
 ) -> Option<String> {
     let bypass = parsed.get("permission_mode").and_then(|v| v.as_str()) == Some("bypassPermissions");
+    let cursor = is_cursor_input(parsed);
     if is_powershell {
         if !bypass || is_interactive_command(command) || has_shell_operators(command) {
             return None;
@@ -2626,10 +2639,10 @@ fn claude_rewrite(
     }
     if crate::shell_scan::flat(command).is_some() {
         let cmds = crate::shell_scan::flat_for(command, shell)?;
-        return (bypass || claude_rules_installed(settings))
+        return (bypass || cursor || claude_rules_installed(settings))
             .then(|| crate::exit_marker::posix_flat_rewrite(command, &cmds));
     }
-    if bypass {
+    if bypass || cursor {
         return crate::shell_scan::plan(command).ok().map(|plan| posix_rewrite_plan(&plan));
     }
     None
@@ -3155,6 +3168,80 @@ mod tests {
         assert_eq!(claude_rewrite(&parsed, "Get-ChildItem", true, &[], zsh), None);
         let parsed = serde_json::json!({"tool_name": "PowerShell", "permission_mode": "bypassPermissions"});
         assert!(claude_rewrite(&parsed, "Get-ChildItem", true, &[], zsh).is_some());
+    }
+
+    /// A Cursor preToolUse payload in the shape Cursor sends, including the
+    /// top-level `cursor_version` string Claude Code never sends.
+    fn cursor(command: &str) -> String {
+        serde_json::json!({
+            "cursor_version": "3.27.12",
+            "hook_event_name": "preToolUse",
+            "tool_name": "Shell",
+            "tool_input": {"command": command, "cwd": "", "timeout": 30000},
+            "conversation_id": "conv-1",
+            "generation_id": "gen-1",
+            "session_id": "conv-1",
+            "tool_use_id": "tool-1",
+            "workspace_roots": ["/tmp/workspace"],
+            "cwd": ""
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn cursor_input_takes_the_bypass_rewrite() {
+        // Cursor has no allow rules and its approval check runs on the
+        // original command, so the grouped rewrite cannot make it prompt.
+        for command in [
+            "git log --oneline | head -5",
+            "rg -n foo src | head -20; rg -n bar src | head -8",
+            "for f in a b; do echo $f; done",
+            "ls -la /tmp 2>&1",
+            "cd /tmp && ls -la",
+            "false && echo x",
+        ] {
+            let input = cursor(command);
+            let out: serde_json::Value =
+                serde_json::from_str(&process_hook(&input).unwrap()).unwrap();
+            let updated = &out["hookSpecificOutput"]["updatedInput"];
+            let rewritten = updated["command"]
+                .as_str()
+                .unwrap_or_else(|| panic!("left alone: {command}\n{out}"));
+            assert!(rewritten.contains("sqz compress"), "{command}: {rewritten}");
+            // updatedInput replaces the whole input, so the untouched
+            // fields have to survive the rewrite.
+            assert_eq!(updated["timeout"], 30000, "{command}");
+            assert!(updated["cwd"].is_string(), "{command}");
+            // The output claims nothing about permissions.
+            let text = serde_json::to_string(&out).unwrap();
+            assert!(!text.contains("permission"), "{command}: {text}");
+            assert!(!text.contains("permissionDecision"), "{command}: {text}");
+        }
+    }
+
+    #[test]
+    fn cursor_input_passes_state_changes_and_sqz_through() {
+        // A bare assignment sets shell state the grouped form would lose.
+        let input = cursor("X=1; echo $X");
+        assert_eq!(process_hook(&input).unwrap(), input);
+        // Already piped through sqz; rewriting again would double-compress.
+        let input = cursor("git log --oneline | sqz compress --cmd 'git log'");
+        assert_eq!(process_hook(&input).unwrap(), input);
+    }
+
+    #[test]
+    fn claude_code_shape_without_cursor_version_is_unchanged() {
+        // The same command Cursor gets rewritten for, in Claude Code's
+        // shape with the default permission mode: the grouped rewrite stays
+        // off because Claude Code checks permissions against it.
+        let input = serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "permission_mode": "default",
+            "tool_input": {"command": "git log --oneline | head -5"}
+        })
+        .to_string();
+        assert_eq!(process_hook(&input).unwrap(), input);
     }
 
     #[test]
