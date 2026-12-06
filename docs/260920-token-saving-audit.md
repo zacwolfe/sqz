@@ -149,9 +149,9 @@ same way. A fixture not listed did not move.
 | 11 | `618cde4` | api 9139 -> 7267 |
 | 12 | `93308d2` | none of the ten; a `Read` result is file content, not command output |
 | 12b | `dbed16e` | none; a test: a settings file written by an older `init` still matches only `Bash`, so the hook never fires for a `Read` until `sqz init` refreshes the matcher |
-| 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk`, and a 200-object JSON array goes 33983 -> 22381 bytes in `post_hook::tests::mcp_json_fixture_200_objects_is_minified` |
+| 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk`, and a 200-object JSON array goes 33983 -> 22381 bytes in `post_hook::tests::mcp_json_fixture_200_objects_is_minified` (`3e3ac1f`); on real MCP traffic, 0 of 143,170 tokens saved at `068f462` and 7,419 of 143,555 (5.2%) at `51aa65c`, by the reviewer's replay |
 | 14 | `23a1324` | none of the ten; the CLAUDE.md guidance block `sqz init` writes goes 4257 -> 969 bytes, 1064 -> 242 tokens |
-| 15 | `0e30767` | none of the ten; a repeat `Read` of an unchanged 3,891-byte file answers with a 180-byte note instead of the text, 92.5% saved per repeat (round 3, sqz/src/post_hook.rs, sqz_engine/src/session_store.rs) |
+| 15 | `908ca88` | none of the ten; off by default (`SQZ_READ_DEDUP=1`); a repeat `Read` of an unchanged 3,891-byte fixture is answered with a 180-byte note; the kill switch's precedence is pinned by `90647e2` |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
 `pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
@@ -452,9 +452,12 @@ and `dbed16e` proves a stale entry is replaced rather than duplicated.
 
 The PostToolUse matcher is now `^(Bash|Read|mcp__.*)$`, so MCP results reach the
 hook. Each `text` content block is rewritten and written back with
-`updatedToolOutput`. Two lossless passes run on it. The first is the one the
-`Read` path uses: ANSI escape sequences are dropped and runs of progress frames
-are collapsed to their last frame. The second removes whitespace from
+`updatedToolOutput`. Two lossless passes run on it. The first is the one the `Read` path
+uses, and it drops ANSI escape sequences: the lossless pipeline runs
+only the `ansi_strip` and `custom_transforms` stages
+(`stage_is_lossless` in `sqz_engine/src/pipeline.rs`), so it
+collapses no progress frames.
+The second removes whitespace from
 JSON-shaped text with a character scanner, so indentation and the space after a
 colon or a comma go away while every string byte, every key, and every digit of
 every number survive exactly; key order is untouched because nothing is parsed
@@ -465,20 +468,25 @@ kept only when it saves at least 16 tokens (`MIN_SAVING_TOKENS`), the hook
 passes `no_cache: true`, and each kept block writes a `compression_log` row with
 the stage set to `mcp_hook`.
 
-A replay of 204 recorded MCP results carrying 143,170 tokens measured what the
-pipeline did before either pass existed: nothing. Of those tokens, 54,157 sat in
-pretty-printed JSON, where removing whitespace takes 7,303, 13.5%. Sixty-five
-results were tables carrying 63,918 tokens and 69 carried other JSON shapes
-carrying 25,046.
+The reviewer replayed the MCP results recorded on the user's machine
+over the previous 30 days through `sqz hook claude-post`, twice, on
+2026-12-05. At `068f462`, before either pass existed, 204 results
+carrying 143,170 tokens saved nothing. 79 of their text blocks were
+pretty-printed JSON carrying 54,157 tokens, where removing whitespace
+would take 7,303 (13.5%) by offline computation. 65 blocks were
+markdown tables carrying 63,918 tokens, and 69 were other text
+carrying 25,046. At `51aa65c`, after the whitespace pass, 188 distinct
+results carrying 143,555 tokens saved 7,419 (5.2%). 49 of them got a
+reply, and each reply wrote one `mcp_hook` row, 59,814 -> 52,392
+tokens by the byte/4 estimate. The result counts differ because the
+30-day window moved, and the second run counted identical results
+once.
 
-Limitations: the second pass removes whitespace only, so it does nothing for a
-payload that is already minified and nothing for MCP shapes that are not JSON.
-The replay predates it, so the post-fix saving is measured on a fixture rather
-than on the corpus: the 200-object bare array in
-`post_hook::tests::mcp_json_fixture_200_objects_is_minified` goes 33983 -> 22381
-bytes, and that is the only post-fix number here. `expand` still cannot resolve
-an MCP `§ref`, because these rewrites return before the pipeline records a
-`content_hash`.
+Limitations: the second pass removes whitespace only. It does nothing
+for already-minified JSON, markdown tables, or plain text, which
+carried 62% of the replayed tokens at `068f462`. `expand` still cannot
+resolve an MCP `§ref`, because these rewrites return before the
+pipeline records a `content_hash`.
 
 ### 14 The CLAUDE.md guidance block fits in a quarter of the bytes
 
@@ -513,17 +521,41 @@ read after compaction is full text again. Rows older than seven days are
 purged on the next upsert, and each stub writes a `compression_log` row with
 stage `read_dedup`.
 
-Measured at `0e30767` on the built binary: the fixture tool result is 3,891
+Measured at `908ca88` on the built binary: the fixture tool result is 3,891
 bytes over 60 lines, the note is 180 bytes, the hook reply is 365 bytes, and
 the replacement result is 290 bytes. That is 3,601 bytes saved per repeat at
 92.5%, or 95.4% when only the note is counted.
+
+The design comes from a spike the reviewer ran on 2026-12-05 with
+Claude Code 2.1.336 and the Haiku model, one run per question. A
+stand-alone hook stubbed repeated Reads keyed by session, path,
+offset and limit:
+
+| question | answer | evidence |
+| --- | --- | --- |
+| Does Edit still work after a stubbed re-read? | yes | Edit with an `old_string` copied from the first read succeeded |
+| Can the model get the full text back? | yes | a Read right after a stub came back in full |
+| Does the cache survive `/compact`? | yes, so it must be cleared | PreCompact fired with the same `session_id`; the next Read was stubbed, and the model could not quote the file |
+| Is `session_id` a safe key? | not alone | a subagent's Read carries its parent's `session_id` plus `agent_id`; keyed on session alone, the subagent was stubbed and could not quote the file |
+
+After integration the reviewer re-ran it against the real binary at
+`51aa65c` with `SQZ_READ_DEDUP=1`:
+
+- the second Read was stubbed, and one `read_dedup` row was logged;
+- Edit succeeded;
+- a subagent's Read came back in full;
+- `/compact` left 0 `read_seen` rows, and the next Read came back in full.
 
 Limitations: off by default; exact match only, so any byte change sends the
 whole file; the key is the read window, so the same file at another offset or
 limit does not dedup; a read with no session_id or a failing store passes
 through unchanged; results under 2,000 characters never reach the table; and
 the cross-session copies in the ceiling table are out of reach because the
-key ends with the conversation.
+key ends with the conversation. Not tested: auto-compaction (`trigger: "auto"`), `/clear`, models
+other than Haiku, and rewinding a conversation to before a file's
+first Read. No hook fires on a rewind, so a later Read may be stubbed
+while the model no longer holds the text; reading again returns it in
+full. The real saving in Claude Code sessions has not been measured.
 
 Acceptance: with the flag unset both reads go through unchanged and no rows
 are written; a one-line edit sends the full file; after PreCompact drops the
@@ -864,7 +896,7 @@ the host or the protocol, not another pipeline stage.
 | PowerShell and OpenCode skip shell operators | partial coverage on those hosts | S to L | low |
 | default and aggressive verifiers send large payloads to safe | three of six measured payload classes fell back, and safe then slices them at 8000 tokens | M | medium |
 | segment splitter still cannot subdivide a 1 MB segment | the tail case from the original audit is bounded by the cap, not fixed at the source | M | low |
-| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so server rows are attributable but carry no `content_hash`, and `expand` cannot resolve an MCP `§ref`; the post hook's MCP rewrites now log a row labelled `mcp_hook`, but that row carries no `content_hash` either | S | low |
+| MCP compressions record no content hash | `sqz-mcp/src/lib.rs:290` passes the tool id as the label, so server rows are attributable but carry no `content_hash`, and `expand` cannot resolve an MCP `§ref`; the post hook's MCP rewrites now log a row labeled `mcp_hook`, but that row carries no `content_hash` either | S | low |
 
 ### Closed since this table was written
 
@@ -940,28 +972,29 @@ the host or the protocol, not another pipeline stage.
   path before running, so an operator's environment cannot change what the
   fixtures compress to, and it runs each fixture through `sqz` and fails
   unless the output matches `expected.tsv` (51910d6, scripts/audit/corpus.sh).
-- MCP `text` blocks are minified inside the post hook by a character scanner rather than by re-serializing parsed JSON, and the result is kept only when a `serde_json::Value` re-parse compares equal (round 2, sqz/src/post_hook.rs).
-- `Read` and MCP hook rewrites each record a `compression_log` row labelled `read_hook` or `mcp_hook`, so `sqz gain` counts hook savings (round 2, sqz/src/cli_proxy.rs, sqz/src/post_hook.rs).
+- MCP `text` blocks are minified inside the post hook by a character scanner rather than by re-serializing parsed JSON, and the result is kept only when a `serde_json::Value` re-parse compares equal (`3e3ac1f`, sqz/src/post_hook.rs).
+- `Read` and MCP hook rewrites each record a `compression_log` row labeled `read_hook` or `mcp_hook`, so `sqz gain` counts hook savings (`8976c8d`, sqz/src/cli_proxy.rs, sqz/src/post_hook.rs).
 - The repeat-read opportunity is measured rather than assumed: exact dedup reaches 5,270 calls and 3,989,701 tokens over the jcode corpus, 8.33% of tool-result tokens, and the larger path-level pool needs delta or similar-content dedup (see the jcode section above).
 
-### Not done in savings rounds 1 and 2
+### Not done in savings rounds 1 to 4
 
 These were considered and deliberately left out, so a later reader does not
 assume the rounds above exhausted the list.
 
 - TOON output: not implemented.
-- Key, field, or row removal from JSON: the minifier removes whitespace only, so
-  a payload whose size is in its names or its rows does not shrink.
+- Key, field, or row removal from JSON: the minifier removes whitespace
+  only, so a payload whose size is in its names or its rows does not shrink.
 - Truncation of oversized results: hook rewrites never truncate.
-- A repeat-read cache: built in savings round 3 as an opt-in stub table; the
-  design and the measured 92.5% saving per repeat are in "### 15 A repeat
-  `Read` is answered with a note instead of its text". `Read` results still
-  cannot come back as a `§ref`, because the note is not one.
-- A stub-hook audit of the hook's own overhead: still not run. Round 3
-  measured the stub's saving per repeat on a fixture, which bounds what the
-  audit was for but not the hook's own cost.
-- A post-fix replay of recorded MCP results: the saving is measured on one
-  synthetic fixture rather than on the corpus.
+- `Read` results as a `§ref`: the round 3 stub is a note, not a `§ref`, so
+  `expand` cannot restore it; reading the file again is the way back.
+- Measuring the real saving of `SQZ_READ_DEDUP=1`, which needs a machine
+  with Claude Code, and the untested cases listed in "### 15".
+- A `gh` formatter: 47 rows and 50,278 tokens through sqz in 30 days,
+  already 29% saved, too small to build now.
+- Lossy row-dropping on small output.
+- Crediting savings against what the host would deliver anyway.
+- Scoping dedup refs to project and session.
+- Evicting cold cache entries.
 
 ## Exact-dedup ceiling over jcode sessions (2026-12-04)
 
@@ -992,20 +1025,12 @@ transcripts used elsewhere in the document, so the existing "61% of reads that
 repeat" row in "## Still open" describes a different population and these
 numbers do not contradict it.
 
-One measurement planned for this round was not run: the stub-hook audit, which
-would have recorded what each hook invocation costs against the bytes it saves.
-It was dropped rather than deferred. The corpus above already measures what the
-hook compresses, and a stub that exits immediately would have measured
-interpreter startup, not the token cost the figure needs.
-
-Round 3 built the repeat-read stub this table points at, opt-in behind
-`SQZ_READ_DEDUP=1`, and measured it on a fixture rather than by replaying the
-corpus: a 3,891-byte, 60-line `Read` result is answered by a 365-byte hook
-reply whose replacement result is 290 bytes, 92.5% saved per repeat. That
-reaches the 415-call, 1,276,454-token in-session row above. It does not reach
-the 472-call, 1,684,496-token cross-session row, because the cache key ends
-with the conversation. The design and limits are in "### 15 A repeat `Read`
-is answered with a note instead of its text".
+Round 3 built a stub for this kind of repeat, opt-in behind
+`SQZ_READ_DEDUP=1`; see "### 15 A repeat `Read` is answered with a
+note instead of its text". This table is a ceiling over jcode
+sessions, and the stub runs only in Claude Code, so the table does
+not predict the stub's saving. The stub's key ends with the
+conversation, so it cannot reach the cross-session row.
 
 ## Untapped opportunities (261129 survey)
 
@@ -1064,7 +1089,7 @@ path already honors.
 | --- | --- | --- |
 | `Grep` and `Glob` results | never compressed | PostToolUse matches `Bash` and `Read` only (`tool_hooks.rs:1629`) |
 | agent and subagent transcripts | never compressed | the same matcher |
-| provider prompt caches | unmodelled in both directions | `PromptCacheDetector` is built at `sqz_engine/src/pipeline.rs:51` and `:81` and never read |
+| provider prompt caches | unmodeled in both directions | `PromptCacheDetector` is built at `sqz_engine/src/pipeline.rs:51` and `:81` and never read |
 | `cache_control` on Anthropic bodies | never emitted | no occurrence in `sqz_engine/src/api_proxy.rs` |
 | image and screenshot results | untouched | `image_compressor` has no caller |
 
@@ -1115,6 +1140,9 @@ the stage `read_hook` and a rewritten MCP block logs one with the stage
 staying invisible. Those rows carry no `content_hash` and no resolved text, so
 they answer how much the hook saved and not what it saved it from.
 
+Before `8976c8d`, these rows were not written, so `sqz gain` totals from
+before that commit leave out every `Read`-hook and MCP-hook saving.
+
 The cheapest way to convert the rest of this list into numbers is to instrument
 per-stage attribution in `gain` and to measure the 30000-char cliff, since both
 are additions to existing counters rather than new subsystems. Until one of them
@@ -1161,7 +1189,7 @@ Three changes close the gap for future rows.
   `log_compression_hashed`. Cache hits, which are the dominant saving and
   were previously logged without one, now record the hash of the content
   they replaced, so a hash can be resolved back to the row that made it.
-- `command_for_hash()` resolves that hash to the most recent labelled
+- `command_for_hash()` resolves that hash to the most recent labeled
   compression row, so an `expand` names the command whose output it
   reopened.
 - `group_key()` in `sqz_engine/src/shell_scan.rs` strips `cd`, `export`, and bare
