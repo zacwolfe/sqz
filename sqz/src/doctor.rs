@@ -156,6 +156,12 @@ pub fn diagnose(tools: &[ToolStatus], activity: &Activity, managed: &Managed) ->
         .iter()
         .filter(|t| t.client == Detection::Detected && !t.config.configured())
         .partition(|t| t.name == "Gemini CLI" && managed.gemini_unparseable);
+    // Cursor with the user-level Claude Code hooks already routes its shell
+    // calls through sqz, so it is not unrouted and needs no sqz init.
+    let unconfigured: Vec<&ToolStatus> = unconfigured
+        .into_iter()
+        .filter(|t| !(t.name == "Cursor" && t.tier == IntegrationTier::Transparent))
+        .collect();
     if !unconfigured.is_empty() {
         let names: Vec<&str> = unconfigured.iter().map(|t| t.name).collect();
         let flags: Vec<&str> = unconfigured.iter().map(|t| t.only_flag).collect();
@@ -509,6 +515,17 @@ fn only_flag(name: &str) -> &'static str {
     }
 }
 
+/// Cursor imports the hooks in `~/.claude/settings.json` and runs
+/// `sqz hook claude` before every Shell call, so sqz rewrites its
+/// commands with no agent cooperation.
+fn cursor_tier(claude_user_hooks: bool) -> IntegrationTier {
+    if claude_user_hooks {
+        IntegrationTier::Transparent
+    } else {
+        sqz_engine::integration_tier("Cursor")
+    }
+}
+
 /// Collect per-tool status for every supported client.
 pub fn collect_tool_statuses(project_dir: &Path) -> Vec<ToolStatus> {
     let home = home_dir();
@@ -523,7 +540,11 @@ pub fn collect_tool_statuses(project_dir: &Path) -> Vec<ToolStatus> {
                 .unwrap_or_else(|| project_dir.join("(none)"));
             let client = detect_client(name, home.as_deref());
             let config = detect_config(name, &project_config, project_dir, home.as_deref());
-            let tier = sqz_engine::integration_tier(name);
+            let tier = if name == "Cursor" {
+                cursor_tier(sqz_engine::claude_user_hooks_installed())
+            } else {
+                sqz_engine::integration_tier(name)
+            };
             ToolStatus { name, only_flag: only_flag(name), client, config, tier }
         })
         .collect()
@@ -917,6 +938,7 @@ fn apply_fixes(
         }
         match sqz_engine::refresh_claude_settings(&path, &fallback) {
             Ok(_) if stale => println!("  ok  --fix: added the PostToolUse hook and pipe allow rules to {}", path.display()),
+            Ok(_) if !missing_matchers.is_empty() => println!("  ok  --fix: widened the sqz hook matchers in {}", path.display()),
             Ok(_) => println!("  ok  --fix: repointed the sqz hooks in {}", path.display()),
             Err(e) => println!("  ERR --fix: could not update {}: {e}", path.display()),
         }
@@ -1283,6 +1305,26 @@ mod tests {
         assert!(!problems[0].message.contains("Kiro"), "configured client must not be flagged");
         assert!(!problems[0].message.contains("Zed"), "undetected client must not be flagged");
         assert_eq!(problems[0].fix.as_deref(), Some("sqz init --only claude,cursor"));
+    }
+
+    #[test]
+    fn cursor_tier_follows_the_claude_user_hooks() {
+        assert_eq!(cursor_tier(true), IntegrationTier::Transparent);
+        assert_eq!(cursor_tier(false), IntegrationTier::Advisory);
+    }
+
+    #[test]
+    fn transparent_cursor_is_not_called_unrouted() {
+        let mut transparent = tool("Cursor", "cursor", Detection::Detected, ConfigScope::None);
+        transparent.tier = IntegrationTier::Transparent;
+        assert!(diagnose(&[transparent], &active(), &clean()).is_empty());
+
+        let mut advisory = tool("Cursor", "cursor", Detection::Detected, ConfigScope::None);
+        advisory.tier = IntegrationTier::Advisory;
+        let problems = diagnose(&[advisory], &active(), &clean());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].message.contains("Cursor"), "{problems:?}");
+        assert_eq!(problems[0].fix.as_deref(), Some("sqz init --only cursor"));
     }
 
     #[test]
