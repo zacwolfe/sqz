@@ -4,13 +4,17 @@
 /// - 90+ CLI patterns registered (Requirement 1.2)
 /// - 18+ tree-sitter grammars loaded (Requirement 19.1)
 /// - Default preset is valid (Requirement 24.2)
-/// - SqzEngine::new() succeeds without network requests (Requirements 23.1, 16.1)
+/// - An isolated SqzEngine succeeds without network requests (Requirements 23.1, 16.1)
 #[cfg(test)]
 mod smoke_tests {
     use sqz_engine::{AstParser, SqzEngine};
     use sqz_engine::preset::{Preset, PresetParser};
 
-    /// Binary is operational: SqzEngine::new() succeeds.
+    /// Binary is operational: an isolated SqzEngine succeeds.
+    ///
+    /// The store is a per-test tempdir, never `SqzEngine::new()`'s default
+    /// `~/.sqz/sessions.db` — tests must not append rows to real user stats.
+    ///
     /// No network requests are made (offline operation, Requirement 23.1).
     #[test]
     fn test_engine_initialises_without_network() {
@@ -437,5 +441,74 @@ mod share_card_tests {
         assert_eq!(group(1000), "1,000");
         assert_eq!(group(178_442), "178,442");
         assert_eq!(group(1_234_567), "1,234,567");
+    }
+}
+
+#[cfg(test)]
+mod precompact_read_dedup_tests {
+    use crate::{clear_read_seen_for_precompact, precompact_session_id};
+    use sqz_engine::SessionStore;
+    use tempfile::TempDir;
+
+    /// The session id rule: a named, non-blank string survives trimmed;
+    /// anything else is absent, and an absent id means "clear all".
+    #[test]
+    fn precompact_session_id_rule() {
+        assert_eq!(
+            precompact_session_id(r#"{"session_id": "abc"}"#).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            precompact_session_id(r#"{"session_id": " abc "}"#).as_deref(),
+            Some("abc"),
+            "a padded id must still name its conversation"
+        );
+        assert_eq!(precompact_session_id(r#"{"session_id": ""}"#), None);
+        assert_eq!(precompact_session_id(r#"{"session_id": "  "}"#), None);
+        assert_eq!(precompact_session_id(r#"{"session_id": 7}"#), None);
+        assert_eq!(precompact_session_id(r#"{}"#), None);
+        assert_eq!(precompact_session_id("not json"), None);
+    }
+
+    /// A payload naming a session clears only that conversation's rows;
+    /// one without a parseable session clears every row.
+    #[test]
+    fn precompact_clears_one_session_or_all() {
+        let dir = TempDir::new().unwrap();
+        let store = SessionStore::open_or_create(&dir.path().join("sessions.db")).unwrap();
+        let seed = |session: &str, path: &str| {
+            store
+                .read_seen_upsert(session, "", path, -1, -1, "sha", false)
+                .unwrap();
+        };
+        seed("sess-1", "/repo/a.txt");
+        seed("sess-1", "/repo/b.txt");
+        seed("sess-2", "/repo/a.txt");
+
+        clear_read_seen_for_precompact(&store, r#"{"session_id": "sess-1"}"#);
+        assert!(
+            store.read_seen_get("sess-1", "", "/repo/a.txt", -1, -1).unwrap().is_none(),
+            "the named session's rows must be gone"
+        );
+        assert!(
+            store.read_seen_get("sess-2", "", "/repo/a.txt", -1, -1).unwrap().is_some(),
+            "another conversation's rows must survive"
+        );
+
+        // A payload without a session_id cannot be scoped, so it clears
+        // every row rather than leaving stubs behind.
+        seed("sess-1", "/repo/a.txt");
+        clear_read_seen_for_precompact(&store, r#"{"session_id": ""}"#);
+        assert!(
+            store.read_seen_get("sess-1", "", "/repo/a.txt", -1, -1).unwrap().is_none(),
+            "the reseeded row must be gone"
+        );
+        clear_read_seen_for_precompact(&store, "not json");
+        seed("sess-3", "/repo/c.txt");
+        clear_read_seen_for_precompact(&store, "not json");
+        assert!(
+            store.read_seen_get("sess-3", "", "/repo/c.txt", -1, -1).unwrap().is_none(),
+            "an unparseable payload must clear all rows"
+        );
     }
 }

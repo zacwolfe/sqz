@@ -37,6 +37,10 @@ fn sandboxed<'a>(cmd: &'a mut Command, home: &std::path::Path) -> &'a mut Comman
         .env("CODEX_HOME", home.join(".codex"))
         .env("COPILOT_HOME", home.join(".copilot"))
         .env("SQZ_DB_PATH", home.join("sessions.db"))
+        // Tests capture stderr in a pipe, which sqz treats as an agent
+        // context and silences banners in. Force them on so assertions about
+        // status output remain meaningful.
+        .env("SQZ_QUIET", "0")
 }
 
 fn run(args: &[&str]) -> Output {
@@ -77,6 +81,7 @@ fn run_with_db(db: &std::path::Path, args: &[&str], stdin: Option<&str>) -> Outp
         .env_remove("SQZ_NO_DEDUP")
         .env_remove("SQZ_NO_ABBREV")
         .env_remove("SQZ_LOSSLESS")
+        .env("SQZ_QUIET", "0")
         .current_dir(workspace_root())
         .stdin(if stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped())
@@ -397,6 +402,28 @@ fn test_compress_ansi_stripped() {
     assert!(!out.contains("\x1b["), "ANSI codes should be stripped: {out}");
 }
 
+#[test]
+fn test_identical_diff_hunks_fold_in_cli_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("sqz.db");
+    let fixture = workspace_root().join("tests/fixtures/corpus/git_diff_multi.txt");
+    let input = std::fs::read_to_string(&fixture).expect("read git_diff_multi.txt");
+
+    let o = run_with_db(&db, &["compress", "--no-cache"], Some(&input));
+    assert!(o.status.success(), "compress failed: {}", stderr(&o));
+    let out = stdout(&o);
+
+    assert_eq!(out.matches("[identical change:").count(), 1, "no fold marker");
+    assert!(out.contains("3 files carry it"), "wrong group size in marker");
+    assert!(out.contains("  a/src/summary.rs b/src/summary.rs @@"), "summary.rs reference line missing");
+    assert!(out.contains("  a/src/totals.rs b/src/totals.rs @@"), "totals.rs reference line missing");
+    assert!(out.contains("diff --git a/src/report.rs"), "exemplar body missing");
+    assert!(!out.contains("diff --git a/src/summary.rs"), "folded body still printed");
+    assert!(!out.contains("diff --git a/src/totals.rs"), "folded body still printed");
+    assert!(out.contains("extra_39.rs"), "an unfolded file was dropped");
+    assert_eq!(out.matches("diff --git ").count(), 41, "unexpected file count");
+}
+
 // ── analyze ───────────────────────────────────────────────────────────────────
 
 #[test]
@@ -609,6 +636,7 @@ fn run_panicking(at: &str, backtrace: Option<&str>, db: &std::path::Path, args: 
     cmd.args(args)
         .env("SQZ_DB_PATH", db)
         .env("SQZ_TEST_PANIC", at)
+        .env("SQZ_QUIET", "0")
         .env_remove("RUST_BACKTRACE")
         .current_dir(workspace_root())
         .stdin(std::process::Stdio::piped())
@@ -1090,10 +1118,10 @@ fn test_doctor_fix_and_init_refresh_an_old_claude_md_block() {
     std::fs::write(&claude_md, format!("{head}{old}{tail}")).unwrap();
 
     let o = run_doctor(home.path(), project.path(), &[]);
-    assert!(stdout(&o).contains("the sqz guidance in CLAUDE.md was written by an older sqz"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("CLAUDE.md files carry an outdated sqz block"), "{}", stdout(&o));
     let o = run_doctor(home.path(), project.path(), &["--fix"]);
-    assert!(stdout(&o).contains("replaced the sqz guidance in CLAUDE.md"), "{}", stdout(&o));
-    assert!(!stdout(&o).contains("CLAUDE.md was written by an older sqz"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("refreshed the sqz block in"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("carry an outdated sqz block"), "{}", stdout(&o));
     let current = |content: &str| {
         let bin = content.split("- Shell: `").nth(1).and_then(|s| s.split(" expand a1b2c3d4`").next()).unwrap();
         let block = sqz_engine::claude_md_guidance_block(bin);
@@ -1107,6 +1135,72 @@ fn test_doctor_fix_and_init_refresh_an_old_claude_md_block() {
     assert!(stdout(&o).contains("replace the sqz block in CLAUDE.md"), "{}", stdout(&o));
     let refreshed = std::fs::read_to_string(&claude_md).unwrap();
     assert_eq!(refreshed, current(&refreshed));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn test_doctor_fixes_stale_claude_md_across_every_known_project() {
+    let home = tempfile::tempdir().unwrap();
+    let project_one = tempfile::tempdir().unwrap();
+    let project_two = tempfile::tempdir().unwrap();
+
+    // Teach sqz about both projects through real compressions, since the
+    // session log is what makes a project a "known" one doctor scans.
+    let payload = r#"{"name":"Alice","age":30,"email":"alice@example.com","status":"active","error":null,"debug_info":"verbose debug data that sqz strips"}"#.repeat(10);
+    for project in [project_one.path(), project_two.path()] {
+        let o = run_sandboxed(home.path(), project, &["compress", payload.as_str()]);
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+
+    // Outdated blocks in project one's root CLAUDE.md and project two's
+    // .claude twin, each wrapped in user-authored text that must survive.
+    let old = "<!-- BEGIN sqz-claude-guidance (auto-installed by sqz init; remove this block to disable) -->\n\n## sqz\n\n- Shell: `/gone/sqz expand a1b2c3d4` (or paste the whole token\n- To get uncompressed output for one command: prefix it with\n  `SQZ_NO_DEDUP=1` (e.g. `SQZ_NO_DEDUP=1 git log | sqz compress`).\n\n<!-- END sqz-claude-guidance -->";
+    let (head, tail) = ("# Team\n\nPrefer small diffs.\n\n", "\n\n## After\n\nKeep me.\n");
+    let first_md = project_one.path().join("CLAUDE.md");
+    let second_md = project_two.path().join(".claude").join("CLAUDE.md");
+    std::fs::write(&first_md, format!("{head}{old}{tail}")).unwrap();
+    std::fs::create_dir_all(second_md.parent().unwrap()).unwrap();
+    std::fs::write(&second_md, format!("{head}{old}{tail}")).unwrap();
+    let second_before = std::fs::read(&second_md).unwrap();
+
+    // Doctor scans every known project, not just the one it runs in.
+    let o = run_doctor(home.path(), project_one.path(), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(out.contains("2 CLAUDE.md files carry an outdated sqz block"), "{out}");
+    for path in [&first_md, &second_md] {
+        let canon = std::fs::canonicalize(path).unwrap();
+        assert!(out.contains(&canon.display().to_string()), "missing {} in {out}", canon.display());
+    }
+    assert!(out.contains("sqz doctor --fix --all-known-projects"), "{out}");
+
+    // A plain --fix only reaches the project it runs in.
+    let o = run_doctor(home.path(), project_one.path(), &["--fix"]);
+    assert!(stdout(&o).contains("refreshed the sqz block in"), "{}", stdout(&o));
+    assert_ne!(std::fs::read_to_string(&first_md).unwrap(), format!("{head}{old}{tail}"));
+    assert_eq!(std::fs::read(&second_md).unwrap(), second_before);
+
+    // --all-known-projects reaches the other project's file.
+    let o = run_doctor(home.path(), project_one.path(), &["--fix", "--all-known-projects"]);
+    assert!(stdout(&o).contains("refreshed the sqz block in"), "{}", stdout(&o));
+    assert_ne!(std::fs::read_to_string(&second_md).unwrap(), format!("{head}{old}{tail}"));
+
+    // Both files now carry the current block, so doctor is clean.
+    let current = |content: &str| {
+        let bin = content.split("- Shell: `").nth(1).and_then(|s| s.split(" expand a1b2c3d4`").next()).unwrap();
+        let block = sqz_engine::claude_md_guidance_block(bin);
+        format!("{head}{}{tail}", block.trim_end_matches('\n'))
+    };
+    let first_now = std::fs::read_to_string(&first_md).unwrap();
+    assert_eq!(first_now, current(&first_now));
+    let second_now = std::fs::read_to_string(&second_md).unwrap();
+    assert_eq!(second_now, current(&second_now));
+    let o = run_doctor(home.path(), project_one.path(), &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+
+    // --all-known-projects is only meaningful together with --fix.
+    let o = run_doctor(home.path(), project_one.path(), &["--all-known-projects"]);
+    assert!(!o.status.success(), "{}", stderr(&o));
 }
 
 #[test]
@@ -1481,4 +1575,152 @@ fn test_dashboard_help() {
     assert!(o.status.success());
     let out = stdout(&o);
     assert!(out.contains("port") || out.contains("dashboard"), "should show dashboard help: {out}");
+}
+
+// ── recorded savings ──────────────────────────────────────────────────────────
+
+/// Run `sqz` with `stdin` piped in, isolated to the sandbox rooted at `home`.
+/// Mirrors `run_with_stdin` but takes the call-site home so every invocation in
+/// this test shares one `tempfile::tempdir()` (and therefore one `sessions.db`).
+/// The dedup/abbrev/lossless/preset env vars are cleared because they would
+/// override the explicit flags and change what the engine records.
+fn run_in_sandbox(home: &std::path::Path, args: &[&str], stdin: &str) -> Output {
+    use std::io::Write;
+    let mut child = sandboxed(Command::new(sqz_bin()).args(args), home)
+        .env_remove("SQZ_NO_DEDUP")
+        .env_remove("SQZ_NO_ABBREV")
+        .env_remove("SQZ_LOSSLESS")
+        .env_remove("SQZ_PRESET")
+        .current_dir(workspace_root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to spawn sqz");
+    child.stdin.as_mut().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Token count from the engine's own counter using the preset the production
+/// compress path uses. `require_engine` builds its pipeline from
+/// `Preset::default()` and `count_tokens` derives the model family from that
+/// preset, so this oracle matches what `cmd_compress` writes to `compression_log`.
+fn oracle_tokens(text: &str) -> usize {
+    let pipeline = sqz_engine::CompressionPipeline::new(&sqz_engine::Preset::default());
+    pipeline.count_tokens(text, &sqz_engine::Preset::default()) as usize
+}
+
+#[test]
+fn test_recorded_token_savings_match_input_and_emitted_output() {
+    let home = tempfile::tempdir().unwrap();
+    let db_path = home.path().join("sessions.db");
+
+    // Deterministic redundant payloads. None ends in a newline: the engine path
+    // prints the emitted text byte-for-byte, so the bytes counted and logged
+    // must equal the bytes on stdout. The log and warning blocks are shaped
+    // differently so their token totals cannot coincide; "ok" is the degenerate
+    // no-savings case.
+    let log_owned = concat!(
+        "2024-01-15T08:00:01Z INFO  api-gateway health=ok latency_ms=12 upstream=primary\n",
+        "2024-01-15T08:00:02Z INFO  api-gateway health=ok latency_ms=14 upstream=primary\n",
+        "2024-01-15T08:00:03Z WARN  api-gateway retry=1 queue_depth=37 upstream=primary\n",
+        "2024-01-15T08:00:04Z INFO  api-gateway health=ok latency_ms=11 upstream=secondary\n",
+    )
+    .repeat(30);
+    let log_payload = log_owned.trim_end_matches('\n');
+    let warn_owned = concat!(
+        "src/parser.rs:42:9: warning: unused variable `tok`\n",
+        "src/lexer.rs:88:3: warning: unreachable expression\n",
+        "src/main.rs:17:1: warning: function is never used: `helper`\n",
+    )
+    .repeat(14);
+    let warn_payload = warn_owned.trim_end_matches('\n');
+
+    // (cmd label, input payload). The label is recorded verbatim in cmd_full.
+    let cases: [(&str, &str); 3] = [
+        ("cat app.log", log_payload),
+        ("rg -n warning src", warn_payload),
+        ("true", "ok"),
+    ];
+
+    let mut emitted = Vec::new();
+    for (label, payload) in &cases {
+        let o = run_in_sandbox(
+            home.path(),
+            &["compress", "--mode", "default", "--no-cache", "--cmd", label],
+            payload,
+        );
+        assert!(o.status.success(), "compress {label:?} should exit 0: {}", stderr(&o));
+        emitted.push(stdout(&o));
+    }
+
+    // Read the log rows back: they must describe exactly what was emitted.
+    let conn = rusqlite::Connection::open(&db_path)
+        .unwrap_or_else(|e| panic!("failed to open {}: {e}", db_path.display()));
+    let mut stmt = conn
+        .prepare("SELECT tokens_original, tokens_compressed, cmd_full FROM compression_log ORDER BY id")
+        .unwrap();
+    let rows: Vec<(u64, u64, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+
+    assert_eq!(rows.len(), cases.len(), "expected one log row per compress");
+    for (i, (label, payload)) in cases.iter().enumerate() {
+        let (tok_in, tok_out, cmd_full) = &rows[i];
+        let out = &emitted[i];
+        assert_eq!(cmd_full, *label, "cmd_full should record the --cmd label");
+        assert_eq!(
+            *tok_in as usize,
+            oracle_tokens(payload),
+            "tokens_original should match the input for {label:?}"
+        );
+        assert_eq!(
+            *tok_out as usize,
+            oracle_tokens(out),
+            "tokens_compressed should match the emitted text for {label:?}"
+        );
+        if *label == "true" {
+            assert!(
+                tok_out <= tok_in,
+                "degenerate payload should not grow (in={tok_in}, out={tok_out})"
+            );
+        } else {
+            assert!(
+                tok_out < tok_in,
+                "redundant payload {label:?} should save tokens (in={tok_in}, out={tok_out})"
+            );
+        }
+    }
+
+    // stats --json aggregates the same rows.
+    let stats = run_in_sandbox(home.path(), &["stats", "--json"], "");
+    assert!(stats.status.success(), "stats --json should exit 0: {}", stderr(&stats));
+    let stats_out = stdout(&stats);
+    let v: serde_json::Value = serde_json::from_str(&stats_out)
+        .unwrap_or_else(|e| panic!("stats --json is not valid JSON: {e}\n{stats_out}"));
+    let tokens_in = v["tokensIn"].as_u64().expect("tokensIn");
+    let tokens_out = v["tokensOut"].as_u64().expect("tokensOut");
+    let tokens_saved = v["tokensSaved"].as_u64().expect("tokensSaved");
+    assert_eq!(
+        v["totalCompressions"].as_u64(),
+        Some(cases.len() as u64),
+        "totalCompressions should count every row"
+    );
+    let expect_in: u64 = rows.iter().map(|r| r.0).sum();
+    let expect_out: u64 = rows.iter().map(|r| r.1).sum();
+    assert_eq!(tokens_in, expect_in, "tokensIn should be the sum of tokens_original");
+    assert_eq!(tokens_out, expect_out, "tokensOut should be the sum of tokens_compressed");
+    assert_eq!(tokens_saved, tokens_in - tokens_out, "tokensSaved should be tokensIn - tokensOut");
+
+    // gain's summary line uses the same aggregates.
+    let gain = run_in_sandbox(home.path(), &["gain"], "");
+    assert!(gain.status.success(), "gain should exit 0: {}", stderr(&gain));
+    let gain_out = stdout(&gain);
+    let expected = format!("Total: {} compressions, {} tokens saved", cases.len(), tokens_saved);
+    assert!(
+        gain_out.contains(&expected),
+        "gain summary should read {expected:?}: {gain_out}"
+    );
 }

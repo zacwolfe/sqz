@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -34,6 +35,40 @@ pub struct SessionSummary {
 ///     println!("{}: {}", session.id, session.compressed_summary);
 /// }
 /// ```
+///
+/// ## Purging fixture rows from an older local database
+///
+/// Before tests were isolated, running the suite could append synthetic
+/// rows to a developer's real `~/.sqz/sessions.db`. Property tests replayed
+/// fixture commands (`cargo test`, `curl`, `ls`, `npm install`, `pytest`,
+/// `docker build`, `git diff`, `tail`) once per generated case, leaving a
+/// `regret_log` with a small, fixed number of rows per command. Those rows
+/// describe no real usage and can distort `sqz stats` and
+/// `sqz discover`.
+///
+/// Back up the database first, preview the rows for the date of the polluted
+/// test run, then delete that same selection. Run these only against a
+/// database you have backed up, and not while an agent session is writing to
+/// it:
+///
+/// ```sh
+/// cp ~/.sqz/sessions.db ~/.sqz/sessions.db.bak
+/// # Preview first; replace YYYY-MM-DD with the polluted day.
+/// sqlite3 ~/.sqz/sessions.db \
+///   "SELECT id, kind, cmd, created_at FROM regret_log
+///      WHERE cmd IN ('cargo test','curl','ls','npm install',
+///                    'pytest','docker build','git diff','tail')
+///        AND date(created_at) = 'YYYY-MM-DD';"
+/// sqlite3 ~/.sqz/sessions.db \
+///   "DELETE FROM regret_log
+///      WHERE cmd IN ('cargo test','curl','ls','npm install',
+///                    'pytest','docker build','git diff','tail')
+///        AND date(created_at) = 'YYYY-MM-DD';"
+/// sqlite3 ~/.sqz/sessions.db "VACUUM;"
+/// ```
+///
+/// Scope the `WHERE` to the polluted date. Deleting by command alone can
+/// remove genuine rows from real `curl` or `git diff` usage.
 pub struct SessionStore {
     db: Connection,
 }
@@ -107,7 +142,11 @@ CREATE TABLE IF NOT EXISTS compression_log (
     tokens_compressed INTEGER NOT NULL,
     stages_applied   TEXT NOT NULL,
     mode             TEXT NOT NULL DEFAULT 'auto',
-    created_at       TEXT NOT NULL
+    created_at       TEXT NOT NULL,
+    -- Full, uncapped caller label. `mode` is capped for display and
+    -- grouping; this preserves the original command for debugging.
+    -- NULL on rows written before this column existed.
+    cmd_full         TEXT
 );
 
 -- Compression-regret signals. A 'rerun' row means the agent re-produced
@@ -151,7 +190,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS recall_index USING fts5(
     kind UNINDEXED,
     created_at UNINDEXED
 );
-"#;
+
+-- Read-dedup bookkeeping (opt-in via `SQZ_READ_DEDUP`). One row per
+-- (session, agent, file, range) Read, holding the content hash last seen
+-- for that key and whether the reply was stubbed as unchanged. Rows older
+-- than seven days are deleted by the next upsert; see
+-- `SessionStore::read_seen_upsert`.
+CREATE TABLE IF NOT EXISTS read_seen (
+    session_id TEXT NOT NULL,
+    agent_id   TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    offset_n   INTEGER NOT NULL,
+    limit_n    INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    stubbed    INTEGER NOT NULL DEFAULT 0,
+    seen_at    TEXT NOT NULL,
+    PRIMARY KEY (session_id, agent_id, path, offset_n, limit_n)
+);"#;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -188,6 +243,38 @@ pub(crate) fn apply_schema(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute("ALTER TABLE compression_log ADD COLUMN project_dir TEXT", [])?;
     }
 
+    // Additive migration: add `cmd_full` TEXT column to compression_log.
+    // `mode` is capped so an overlong caller label cannot bloat per-command
+    // stats; `cmd_full` keeps the original command. NULL for rows written
+    // by older sqz versions.
+    let has_cmd_full: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('compression_log') WHERE name = 'cmd_full'")?
+        .query_row([], |_| Ok(()))
+        .is_ok();
+    if !has_cmd_full {
+        conn.execute("ALTER TABLE compression_log ADD COLUMN cmd_full TEXT", [])?;
+    }
+
+    // Additive migration: record the `§ref:…§` content hash for dedup and
+    // slice rows so an `expand` of that ref can be attributed to a command.
+    let has_content_hash: bool = conn
+        .prepare(
+            "SELECT 1 FROM pragma_table_info('compression_log') \
+             WHERE name = 'content_hash'",
+        )?
+        .query_row([], |_| Ok(()))
+        .is_ok();
+    if !has_content_hash {
+        conn.execute("ALTER TABLE compression_log ADD COLUMN content_hash TEXT", [])?;
+    }
+
+    // Additive migration: compression_log lookups filter by content hash.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_compression_log_content_hash \
+         ON compression_log(content_hash)",
+        [],
+    )?;
+
     // Additive migration: add `pinned` flag to cache_entries. Pinned
     // entries bypass the TTL freshness check so stable wiki / knowledge
     // base content stays dedup-able forever.
@@ -203,6 +290,40 @@ pub(crate) fn apply_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
 
     Ok(())
+}
+
+/// Maximum display width (in chars) stored in `compression_log.mode`.
+pub const MAX_MODE_LABEL_CHARS: usize = 120;
+
+/// A label used for callers whose "command" carries no information: the
+/// bare `true`/`false`/`:` shell no-ops and empty strings. Shell hooks can
+/// pass those through verbatim (`SQZ_CMD` / `--cmd`), which pollutes
+/// per-command stats and turns rerun-regret into noise.
+pub const NOOP_LABEL: &str = "noop";
+
+/// Map an informational-noise label to [`NOOP_LABEL`]. Every real label is
+/// returned unchanged so compression behaviour and existing stats keys stay
+/// byte-identical.
+pub fn normalize_mode_label(label: &str) -> &str {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || matches!(trimmed, "true" | "false" | ":") {
+        NOOP_LABEL
+    } else {
+        label
+    }
+}
+
+/// Cap a caller-supplied label for the `mode` column. Short labels are
+/// returned byte-identical. Longer labels are whitespace-collapsed and
+/// truncated on a char boundary to [`MAX_MODE_LABEL_CHARS`], ending in `…`.
+fn cap_mode_label(label: &str) -> String {
+    if label.chars().count() <= MAX_MODE_LABEL_CHARS {
+        return label.to_string();
+    }
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut capped: String = collapsed.chars().take(MAX_MODE_LABEL_CHARS - 1).collect();
+    capped.push('…');
+    capped
 }
 
 fn open_connection(path: &Path) -> rusqlite::Result<Connection> {
@@ -234,6 +355,14 @@ fn row_to_summary(
 }
 
 // ── SessionStore ──────────────────────────────────────────────────────────────
+
+/// The row [`SessionStore::read_seen_get`] returns: the content hash
+/// last seen for a Read key, and whether the reply for that read was
+/// stubbed as unchanged.
+pub struct ReadSeenRow {
+    pub sha256: String,
+    pub stubbed: bool,
+}
 
 impl SessionStore {
     /// Construct a `SessionStore` from an already-open `Connection`.
@@ -642,11 +771,36 @@ impl SessionStore {
     }
 
     /// Return all cache entries ordered by `accessed_at` ASC (oldest first),
-    /// as `(hash, size_bytes)` pairs where `size_bytes` is the byte length of
-    /// the stored JSON data.
+    /// as `(hash, size_bytes)` pairs where `size_bytes` is the total stored
+    /// size of the row: the byte length of the stored JSON `data` plus the
+    /// byte length of the raw `original` blob when present. Both columns are
+    /// real on-disk payload, so reporting only `length(data)` understated a
+    /// typical cache by roughly half.
     pub fn list_cache_entries_lru(&self) -> Result<Vec<(String, u64)>> {
         let mut stmt = self.db.prepare(
-            "SELECT hash, length(data) FROM cache_entries ORDER BY accessed_at ASC",
+            "SELECT hash, length(data) + COALESCE(length(original), 0) \
+             FROM cache_entries ORDER BY accessed_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (hash, size) = row?;
+            entries.push((hash, size as u64));
+        }
+        Ok(entries)
+    }
+
+    /// Return the same `(hash, size_bytes)` pairs as
+    /// [`list_cache_entries_lru`](Self::list_cache_entries_lru), but only for
+    /// entries that are eligible for eviction (i.e. not pinned), oldest
+    /// accessed first. Pinned entries are exempt from the cache budget and
+    /// must never be deleted by LRU eviction.
+    pub fn list_evictable_cache_entries_lru(&self) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT hash, length(data) + COALESCE(length(original), 0) \
+             FROM cache_entries WHERE pinned = 0 ORDER BY accessed_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -875,14 +1029,17 @@ impl SessionStore {
     }
 
     /// List every pinned cache entry. Returns `(hash, accessed_at, size_bytes)`
-    /// tuples so the CLI can render a useful table.
+    /// tuples so the CLI can render a useful table. `size_bytes` covers both
+    /// stored columns (`data` plus `original`) so it matches the cache-size
+    /// accounting used by `sqz stats`.
     pub fn list_pinned_cache_entries(
         &self,
     ) -> Result<Vec<(String, DateTime<Utc>, u64)>> {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT hash, accessed_at, length(data) FROM cache_entries \
+                "SELECT hash, accessed_at, \
+                 length(data) + COALESCE(length(original), 0) FROM cache_entries \
                  WHERE pinned = 1 ORDER BY accessed_at DESC",
             )
             .map_err(SqzError::SessionStore)?;
@@ -951,13 +1108,73 @@ impl SessionStore {
         mode: &str,
         project_dir: Option<&str>,
     ) -> Result<()> {
+        // Delegate to the new hashed version for content hash tracking
+        self.log_compression_hashed(
+            tokens_original,
+            tokens_compressed,
+            stages,
+            mode,
+            project_dir,
+            None,
+        )
+    }
+
+    /// Like [`Self::log_compression_with_project`], but also records the
+    /// content hash when the row came from a cache hit, so an `expand` of
+    /// that ref can be attributed to a command.
+    pub fn log_compression_hashed(
+        &self,
+        tokens_original: u32,
+        tokens_compressed: u32,
+        stages: &[String],
+        mode: &str,
+        project_dir: Option<&str>,
+        content_hash: Option<&str>,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let stages_str = stages.join(",");
+        // Keep the full original label for debugging, but normalize the
+        // noise labels and cap the display/grouping column.
+        let cmd_full = mode;
+        let mode = normalize_mode_label(mode);
+        let mode = cap_mode_label(mode);
         self.db.execute(
-            "INSERT INTO compression_log (tokens_original, tokens_compressed, stages_applied, mode, created_at, project_dir) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![tokens_original, tokens_compressed, stages_str, mode, now, project_dir],
+            "INSERT INTO compression_log (tokens_original, tokens_compressed, stages_applied, \
+             mode, created_at, project_dir, cmd_full, content_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                tokens_original,
+                tokens_compressed,
+                stages_str,
+                mode,
+                now,
+                project_dir,
+                cmd_full,
+                content_hash,
+            ],
         ).map_err(SqzError::SessionStore)?;
         Ok(())
+    }
+
+    /// Command label of the most recent compression row that served
+    /// `hash` (full SHA-256 or a unique prefix). `None` when unknown.
+    pub fn command_for_hash(&self, hash: &str) -> Result<Option<String>> {
+        if hash.is_empty() {
+            return Ok(None);
+        }
+        // Hashes are stored as lowercase hex ({:x}), so a caller-supplied
+        // uppercase prefix has to be folded before the range comparison.
+        let lower = hash.to_ascii_lowercase();
+        let mut stmt = self.db.prepare(
+            "SELECT cmd_full FROM compression_log \
+             WHERE content_hash >= ?1 AND content_hash < ?1 || char(0xFF) \
+             AND cmd_full IS NOT NULL \
+             ORDER BY id DESC LIMIT 1",
+        )?;
+        match stmt.query_row(params![lower], |row| row.get::<_, String>(0)) {
+            Ok(cmd) => Ok(Some(cmd)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(SqzError::SessionStore(e)),
+        }
     }
 
     /// Log a compression-regret signal. `kind` is `"rerun"` (byte-identical
@@ -971,6 +1188,34 @@ impl SessionStore {
             params![kind, cmd, hash, gap_secs, now],
         ).map_err(SqzError::SessionStore)?;
         Ok(())
+    }
+
+    /// Like [`log_regret`](Self::log_regret), but skips the insert when an
+    /// identical `(kind, cmd, hash)` row was already written within
+    /// `dedupe_secs`. Repeated reruns of the same content in a tight loop
+    /// describe one regret, not N.
+    pub fn log_regret_deduped(
+        &self,
+        kind: &str,
+        cmd: &str,
+        hash: &str,
+        gap_secs: f64,
+        dedupe_secs: f64,
+    ) -> Result<()> {
+        let cutoff = (Utc::now()
+            - chrono::Duration::milliseconds((dedupe_secs * 1000.0) as i64))
+        .to_rfc3339();
+        let exists = self
+            .db
+            .prepare(
+                "SELECT 1 FROM regret_log WHERE kind = ?1 AND cmd = ?2 AND hash = ?3 AND created_at >= ?4 LIMIT 1",
+            )?
+            .query_row(params![kind, cmd, hash, cutoff], |_| Ok(()))
+            .is_ok();
+        if exists {
+            return Ok(());
+        }
+        self.log_regret(kind, cmd, hash, gap_secs)
     }
 
     /// Aggregate regret counts for `sqz stats`.
@@ -1190,7 +1435,7 @@ impl SessionStore {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, u32>(1)?,
-                row.get::<_, u64>(2)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
             ))
         }).map_err(SqzError::SessionStore)?;
 
@@ -1266,10 +1511,15 @@ impl SessionStore {
     /// compaction or start). Used by the adaptive pressure system to
     /// decide whether to escalate compression intensity.
     pub fn session_pressure(&self, since_minutes: u32) -> Result<u64> {
+        // `julianday` on both sides, not a string comparison: `created_at` is
+        // RFC 3339 ("2026-11-16T02:55:25.378324+00:00") and `datetime('now')`
+        // returns "2026-11-16 02:25:54". The `T` sorts above the space, so a
+        // string compare counted every row from the same calendar day and the
+        // window silently became "since midnight UTC".
         let mut stmt = self.db.prepare(
             "SELECT COALESCE(SUM(tokens_compressed), 0) \
              FROM compression_log \
-             WHERE created_at >= datetime('now', ?1)",
+             WHERE julianday(created_at) >= julianday('now', ?1)",
         ).map_err(SqzError::SessionStore)?;
 
         let offset = format!("-{since_minutes} minutes");
@@ -1444,6 +1694,100 @@ impl SessionStore {
         Ok(count)
     }
 
+    /// Look up the read-dedup row for one (session, agent, file, range)
+    /// key. `None` when the key has not been seen in this conversation.
+    pub fn read_seen_get(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        path: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Option<ReadSeenRow>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT sha256, stubbed FROM read_seen \
+                 WHERE session_id = ?1 AND agent_id = ?2 AND path = ?3 \
+                   AND offset_n = ?4 AND limit_n = ?5",
+            )
+            .map_err(SqzError::SessionStore)?;
+        match stmt.query_row(
+            params![session_id, agent_id, path, offset, limit],
+            |row| {
+                Ok(ReadSeenRow {
+                    sha256: row.get(0)?,
+                    stubbed: row.get(1)?,
+                })
+            },
+        ) {
+            Ok(row) => Ok(Some(row)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(SqzError::SessionStore(e)),
+        }
+    }
+
+    /// Record (or refresh) the read-dedup row for one key: the content
+    /// hash last seen and whether the reply was stubbed. Also deletes rows
+    /// whose `seen_at` is older than seven days, so the table cannot grow
+    /// without bound across long-lived and abandoned conversations.
+    pub fn read_seen_upsert(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        path: &str,
+        offset: i64,
+        limit: i64,
+        sha256: &str,
+        stubbed: bool,
+    ) -> Result<()> {
+        let now = Utc::now();
+        // String comparison is safe here: every `seen_at` is written by
+        // chrono as RFC 3339 in UTC, which sorts lexicographically.
+        let cutoff = (now - chrono::Duration::days(7)).to_rfc3339();
+        self.db
+            .execute("DELETE FROM read_seen WHERE seen_at < ?1", params![cutoff])
+            .map_err(SqzError::SessionStore)?;
+        self.db
+            .execute(
+                "INSERT INTO read_seen \
+                 (session_id, agent_id, path, offset_n, limit_n, sha256, stubbed, seen_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT (session_id, agent_id, path, offset_n, limit_n) \
+                 DO UPDATE SET sha256 = excluded.sha256, \
+                               stubbed = excluded.stubbed, \
+                               seen_at = excluded.seen_at",
+                params![
+                    session_id,
+                    agent_id,
+                    path,
+                    offset,
+                    limit,
+                    sha256,
+                    stubbed,
+                    now.to_rfc3339()
+                ],
+            )
+            .map_err(SqzError::SessionStore)?;
+        Ok(())
+    }
+
+    /// Delete read-dedup rows for one session, or every session's rows
+    /// when `session_id` is `None`. Called by the PreCompact hook: after
+    /// compaction the model may no longer hold the text a stub points at,
+    /// so the next Read of each file must be full again.
+    pub fn clear_read_seen(&self, session_id: Option<&str>) -> Result<()> {
+        match session_id {
+            Some(id) => self.db.execute(
+                "DELETE FROM read_seen WHERE session_id = ?1",
+                params![id],
+            ),
+            None => self.db.execute("DELETE FROM read_seen", params![]),
+        }
+        .map_err(SqzError::SessionStore)?;
+        Ok(())
+    }
+
     /// Full reset: clear cache, stats, sessions, known files, and metadata.
     /// Equivalent to deleting sessions.db and letting sqz recreate it.
     pub fn reset_all(&self) -> Result<()> {
@@ -1539,13 +1883,91 @@ impl SessionStore {
             .collect())
     }
 
-    /// Per-command breakdown: group compression_log by mode.
+    /// Per-stage breakdown from `compression_log.stages_applied`.
+    ///
+    /// `stages_applied` is a comma-joined list, and a row is credited in
+    /// full to every stage it ran. The per-stage token totals therefore
+    /// overlap by construction: they describe which stages do the work,
+    /// and MUST NOT be summed into a grand total. Rows with no recorded
+    /// stage are skipped.
+    ///
+    /// Returns `(stage, tokens_in, tokens_out, rows)` sorted by row count.
+    pub fn stage_breakdown(&self) -> Result<Vec<(String, u64, u64, u32)>> {
+        self.stage_breakdown_inner(None)
+    }
+
+    /// [`stage_breakdown`](Self::stage_breakdown) filtered to one project.
+    pub fn stage_breakdown_for_project(
+        &self,
+        project_dir: &str,
+    ) -> Result<Vec<(String, u64, u64, u32)>> {
+        self.stage_breakdown_inner(Some(project_dir))
+    }
+
+    fn stage_breakdown_inner(
+        &self,
+        project_dir: Option<&str>,
+    ) -> Result<Vec<(String, u64, u64, u32)>> {
+        // Group in SQLite first so only distinct stage strings cross into
+        // Rust; splitting those in memory is cheaper than recursing in SQL.
+        let sql = if project_dir.is_some() {
+            "SELECT stages_applied, SUM(tokens_original), SUM(tokens_compressed), COUNT(*) \
+             FROM compression_log WHERE project_dir = ?1 \
+             GROUP BY stages_applied ORDER BY COUNT(*) DESC LIMIT 50"
+        } else {
+            "SELECT stages_applied, SUM(tokens_original), SUM(tokens_compressed), COUNT(*) \
+             FROM compression_log GROUP BY stages_applied ORDER BY COUNT(*) DESC LIMIT 50"
+        };
+        let mut stmt = self.db.prepare(sql).map_err(SqzError::SessionStore)?;
+
+        let mut stages: std::collections::HashMap<String, (u64, u64, u32)> =
+            std::collections::HashMap::new();
+        let collect = |row: &rusqlite::Row<'_>| {
+            let stages_str: String = row.get(0)?;
+            let tokens_in: u64 = row.get(1)?;
+            let tokens_out: u64 = row.get(2)?;
+            let count: u32 = row.get(3)?;
+            Ok((stages_str, tokens_in, tokens_out, count))
+        };
+
+        if let Some(dir) = project_dir {
+            let rows = stmt
+                .query_map(params![dir], |row| collect(row))
+                .map_err(SqzError::SessionStore)?;
+            for row in rows {
+                let (stages_str, tokens_in, tokens_out, count) =
+                    row.map_err(SqzError::SessionStore)?;
+                add_stage_row(&mut stages, &stages_str, tokens_in, tokens_out, count);
+            }
+        } else {
+            let rows = stmt
+                .query_map([], |row| collect(row))
+                .map_err(SqzError::SessionStore)?;
+            for row in rows {
+                let (stages_str, tokens_in, tokens_out, count) =
+                    row.map_err(SqzError::SessionStore)?;
+                add_stage_row(&mut stages, &stages_str, tokens_in, tokens_out, count);
+            }
+        }
+
+        let mut result: Vec<_> = stages
+            .into_iter()
+            .map(|(name, (tin, tout, cnt))| (name, tin, tout, cnt))
+            .collect();
+        result.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+        Ok(result)
+    }
+
+    /// Per-command breakdown, grouped by the recorded command label
+    /// (via `COALESCE(cmd_full, mode, 'auto')`) and then folded through
+    /// `group_key` to aggregate similar commands.
     pub fn per_command_breakdown(&self) -> Result<Vec<(String, u64, u64, u32)>> {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT COALESCE(mode, 'auto'), SUM(tokens_original), SUM(tokens_compressed), COUNT(*) \
-             FROM compression_log GROUP BY mode ORDER BY COUNT(*) DESC LIMIT 20",
+                "SELECT COALESCE(cmd_full, mode, 'auto') AS label, SUM(tokens_original), \
+                 SUM(tokens_compressed), COUNT(*) \
+                 FROM compression_log GROUP BY label",
             )
             .map_err(SqzError::SessionStore)?;
 
@@ -1560,10 +1982,37 @@ impl SessionStore {
             })
             .map_err(SqzError::SessionStore)?;
 
-        let mut result = Vec::new();
+        let mut aggregated: BTreeMap<String, (u64, u64, u32)> =
+            BTreeMap::new();
         for row in rows {
-            result.push(row?);
+            let (label, tin, tout, cnt) =
+                row.map_err(SqzError::SessionStore)?;
+            let key = crate::shell_scan::group_key(&label);
+            // A no-op label (`true`, `false`, `:`, or an empty string) has no
+            // command to group under, so `group_key` folds it into `(unknown)`.
+            // Keep it under its own key: the row is real, it just has no
+            // command identity, and `(unknown)` is reserved for unparseable
+            // labels.
+            let key = if key == "(unknown)"
+                && crate::session_store::normalize_mode_label(&label) == NOOP_LABEL
+            {
+                NOOP_LABEL.to_string()
+            } else {
+                key
+            };
+            let entry = aggregated.entry(key).or_default();
+            entry.0 += tin;
+            entry.1 += tout;
+            entry.2 += cnt;
         }
+
+        let mut result: Vec<_> = aggregated
+            .into_iter()
+            .map(|(name, (tin, tout, cnt))| (name, tin, tout, cnt))
+            .collect();
+
+        result.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)));
+        result.truncate(20);
         Ok(result)
     }
 }
@@ -1623,6 +2072,28 @@ pub struct SliceCandidate {
     pub hash: String,
     pub original: Vec<u8>,
     pub data_json: String,
+}
+
+/// Add one `stages_applied` group to a stage breakdown map. A row is
+/// credited in full to every stage it ran, matching the comma-joined
+/// storage format.
+fn add_stage_row(
+    stages: &mut std::collections::HashMap<String, (u64, u64, u32)>,
+    stages_str: &str,
+    tokens_in: u64,
+    tokens_out: u64,
+    count: u32,
+) {
+    for stage in stages_str.split(',') {
+        let stage = stage.trim();
+        if stage.is_empty() {
+            continue;
+        }
+        let entry = stages.entry(stage.to_string()).or_default();
+        entry.0 += tokens_in;
+        entry.1 += tokens_out;
+        entry.2 += count;
+    }
 }
 
 /// One `sqz recall` search hit.
@@ -1723,6 +2194,171 @@ mod tests {
             provenance: crate::types::Provenance::default(),
             verify: None,
         }
+    }
+
+    #[test]
+    fn per_command_breakdown_groups_by_key() {
+        let store = in_memory_store();
+        // "cd repo && cargo test" and "cargo build" both map to "cargo"
+        store
+            .log_compression(100, 50, &[], "cd repo && cargo test")
+            .unwrap();
+        store.log_compression(200, 100, &[], "cargo build").unwrap();
+
+        let breakdown = store.per_command_breakdown().unwrap();
+        assert_eq!(breakdown.len(), 1);
+        assert_eq!(breakdown[0], ("cargo".to_string(), 300, 150, 2));
+    }
+
+    #[test]
+    fn per_command_breakdown_keeps_noop_rows() {
+        let store = in_memory_store();
+        // A bare `true` label carries no command, so `group_key` maps it to
+        // "(unknown)"; the breakdown must still show the noop row, because
+        // the row records real traffic.
+        store.log_compression(100, 50, &[], "true").unwrap();
+        store.log_compression(200, 100, &[], "cargo build").unwrap();
+
+        let breakdown = store.per_command_breakdown().unwrap();
+        assert!(
+            breakdown.iter().any(|(label, ..)| label == NOOP_LABEL),
+            "expected a noop row, got {breakdown:?}"
+        );
+        assert!(
+            !breakdown.iter().any(|(label, ..)| label == "true"),
+            "`true` must never be a grouping key"
+        );
+    }
+
+    #[test]
+    fn per_command_breakdown_falls_back_to_mode() {
+        let store = in_memory_store();
+        // cmd_full is NULL, mode is "safe"
+        store.db
+            .execute(
+                "INSERT INTO compression_log \
+                 (tokens_original, tokens_compressed, stages_applied, \
+                  mode, created_at) \
+                 VALUES (
+                    100, 50, '', 'safe',
+                    strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+                )",
+                [],
+            )
+            .unwrap();
+
+        let breakdown = store.per_command_breakdown().unwrap();
+        assert_eq!(breakdown.len(), 1);
+        assert_eq!(breakdown[0], ("safe".to_string(), 100, 50, 1));
+    }
+
+    #[test]
+    fn long_labels_are_capped_but_cmd_full_is_retained() {
+        let store = in_memory_store();
+        let long = format!("git log --oneline {}", "x".repeat(300));
+        store.log_compression(100, 40, &[], &long).unwrap();
+        let (mode, full): (String, Option<String>) = store
+            .db
+            .query_row(
+                "SELECT mode, cmd_full FROM compression_log ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(mode.chars().count(), MAX_MODE_LABEL_CHARS);
+        assert!(mode.ends_with('…'), "capped label must end in an ellipsis: {mode}");
+        assert_eq!(full.as_deref(), Some(long.as_str()), "cmd_full must keep the original");
+    }
+
+    #[test]
+    fn short_labels_stay_byte_identical_and_noise_labels_normalize() {
+        let store = in_memory_store();
+        store.log_compression(100, 40, &[], "cargo test").unwrap();
+        store.log_compression(100, 40, &[], " true ").unwrap();
+        store.log_compression(100, 40, &[], "dedup").unwrap();
+        let modes: Vec<String> = store
+            .db
+            .prepare("SELECT mode FROM compression_log ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(modes, vec!["cargo test", "noop", "dedup"]);
+    }
+
+    #[test]
+    fn deduped_regret_logs_one_row_per_window() {
+        let store = in_memory_store();
+        store.log_regret_deduped("rerun", "git log", "abc", 5.0, 120.0).unwrap();
+        store.log_regret_deduped("rerun", "git log", "abc", 6.0, 120.0).unwrap();
+        // A different hash is a distinct regret.
+        store.log_regret_deduped("rerun", "git log", "def", 7.0, 120.0).unwrap();
+        assert_eq!(store.regret_stats().unwrap().reruns, 2);
+    }
+
+    #[test]
+    fn pressure_window_is_relative_not_calendar() {
+        let store = in_memory_store();
+        // 400 tokens just now, 600 tokens 40 minutes ago. Only the first is
+        // inside a 30-minute window; the string comparison this used to do
+        // counted both, because both carry today's date.
+        store.log_compression(1000, 400, &[], "auto").unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO compression_log \
+                 (tokens_original, tokens_compressed, stages_applied, \
+                  mode, created_at) \
+                 VALUES (1000, 600, '', 'auto', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-40 minutes'))",
+                [],
+            )
+            .unwrap();
+
+        assert_eq!(store.session_pressure(30).unwrap(), 400);
+        assert_eq!(store.session_pressure(60).unwrap(), 1000);
+    }
+
+    #[test]
+    fn stage_breakdown_credits_each_stage_a_row_ran() {
+        let store = in_memory_store();
+        store
+            .log_compression(
+                1000,
+                400,
+                &["condense".to_string(), "path_shorten".to_string()],
+                "git",
+            )
+            .unwrap();
+        store
+            .log_compression(500, 100, &["condense".to_string()], "cargo")
+            .unwrap();
+        store.log_compression(200, 200, &[], "auto").unwrap();
+        store
+            .log_compression(300, 30, &["dedup".to_string()], "dedup")
+            .unwrap();
+
+        let rows = store.stage_breakdown().unwrap();
+        let find = |name: &str| rows.iter().find(|(n, ..)| n == name).cloned();
+
+        assert_eq!(
+            find("condense").unwrap(),
+            ("condense".to_string(), 1500, 500, 2)
+        );
+        // Credited in full to every stage the row ran, not split between them.
+        assert_eq!(
+            find("path_shorten").unwrap(),
+            ("path_shorten".to_string(), 1000, 400, 1)
+        );
+        assert_eq!(
+            find("dedup").unwrap(),
+            ("dedup".to_string(), 300, 30, 1)
+        );
+        assert_eq!(rows.len(), 3, "rows without a recorded stage are skipped");
+
+        // The overlap is the point: summed stage totals exceed the real total.
+        let stage_in_sum: u64 = rows.iter().map(|r| r.1).sum();
+        assert!(stage_in_sum > store.compression_stats().unwrap().total_tokens_in);
     }
 
     #[test]
@@ -2050,6 +2686,44 @@ mod tests {
     }
 
     #[test]
+    fn cache_size_accounting_includes_original_bytes() {
+        let store = in_memory_store();
+        let entry = CompressedContent {
+            data: "compressed payload".to_string(),
+            tokens_compressed: 3,
+            tokens_original: 12,
+            stages_applied: vec![],
+            compression_ratio: 0.25,
+            provenance: crate::types::Provenance::default(),
+            verify: None,
+        };
+        // `save_cache_entry_with_original` stores the serialized struct in
+        // `data`, so the expected row size is that JSON plus the raw blob.
+        let data_bytes = serde_json::to_string(&entry).unwrap().len() as u64;
+        let original = b"raw uncompressed output bytes";
+
+        store
+            .save_cache_entry_with_original("hash-sized", &entry, Some(original))
+            .unwrap();
+        // A legacy-style row with no original still counts its `data` bytes.
+        store.save_cache_entry("hash-legacy", &entry).unwrap();
+
+        let entries = store.list_cache_entries_lru().unwrap();
+        let size_of = |hash: &str| {
+            entries
+                .iter()
+                .find(|(h, _)| h == hash)
+                .unwrap_or_else(|| panic!("missing {hash}"))
+                .1
+        };
+
+        assert_eq!(size_of("hash-sized"), data_bytes + original.len() as u64);
+        assert_eq!(size_of("hash-legacy"), data_bytes);
+        let total: u64 = entries.iter().map(|(_, size)| size).sum();
+        assert_eq!(total, data_bytes * 2 + original.len() as u64);
+    }
+
+    #[test]
     fn test_get_cache_entry_missing_returns_none() {
         let store = in_memory_store();
         let result = store.get_cache_entry("nonexistent").unwrap();
@@ -2072,7 +2746,72 @@ mod tests {
         assert_eq!(loaded.id, "s1");
     }
 
+    /// How many indexes named `idx_compression_log_content_hash` exist.
+    /// Used to prove the migration ran and that re-running it is safe.
+    fn content_hash_index_count(store: &SessionStore) -> i32 {
+        store
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type='index' \
+                 AND name = 'idx_compression_log_content_hash'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn compression_log_index_exists_and_is_idempotent() {
+        let store = in_memory_store();
+        assert_eq!(content_hash_index_count(&store), 1);
+
+        // Re-applying the schema must not fail or duplicate the index.
+        apply_schema(&store.db).unwrap();
+
+        assert_eq!(content_hash_index_count(&store), 1);
+    }
+
+    /// command_for_hash resolves a full hash and a unique prefix, folds a
+    /// caller-supplied uppercase prefix, and answers from the content hash
+    /// index instead of scanning the whole log.
+    #[test]
+    fn command_for_hash_uses_the_content_hash_index() {
+        let store = in_memory_store();
+        let hash = "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12";
+        store
+            .log_compression_hashed(100, 40, &[], "cargo test", None, Some(hash))
+            .unwrap();
+
+        assert_eq!(store.command_for_hash(hash).unwrap().as_deref(), Some("cargo test"));
+        assert_eq!(store.command_for_hash("ab12").unwrap().as_deref(), Some("cargo test"));
+        assert_eq!(store.command_for_hash("AB12").unwrap().as_deref(), Some("cargo test"));
+        assert_eq!(store.command_for_hash("").unwrap(), None);
+        assert_eq!(store.command_for_hash("ffff").unwrap(), None);
+
+        let mut stmt = store
+            .db
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT cmd_full FROM compression_log \
+                 WHERE content_hash >= ?1 AND content_hash < ?1 || char(0xFF) \
+                 AND cmd_full IS NOT NULL \
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["ab12"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let plan = plan.join("\n");
+        assert!(
+            plan.contains("USING INDEX idx_compression_log_content_hash"),
+            "expected an index scan, got plan: {plan}"
+        );
+    }
+
     // ── Property-based tests ──────────────────────────────────────────────────
+
 
     /// Build a `SessionState` with a specific `updated_at` timestamp.
     fn make_session_at(id: &str, summary: &str, updated_at: DateTime<Utc>) -> SessionState {
@@ -2244,5 +2983,83 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn list_projects_keeps_projects_with_negative_savings() {
+        let store = in_memory_store();
+        store
+            .log_compression_with_project(1000, 200, &[], "cli", Some("/proj/positive"))
+            .unwrap();
+        store
+            .log_compression_with_project(100, 400, &[], "cli", Some("/proj/negative"))
+            .unwrap();
+        let projects = store.list_projects().unwrap();
+        let dirs: Vec<&str> = projects.iter().map(|(d, _, _)| d.as_str()).collect();
+        assert!(dirs.contains(&"/proj/positive"), "{dirs:?}");
+        assert!(dirs.contains(&"/proj/negative"), "{dirs:?}");
+        let negative = projects
+            .iter()
+            .find(|(d, _, _)| d == "/proj/negative")
+            .unwrap();
+        assert_eq!(negative.2, 0, "negative savings clamp to zero");
+    }
+
+    #[test]
+    fn read_seen_round_trips_get_upsert_clear() {
+        let store = in_memory_store();
+        // Unknown key returns None.
+        assert!(store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().is_none());
+
+        // Upsert then get returns the stored hash and stubbed flag.
+        store.read_seen_upsert("s1", "", "/a.rs", -1, -1, "abc123", false).unwrap();
+        let row = store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().unwrap();
+        assert_eq!(row.sha256, "abc123");
+        assert!(!row.stubbed);
+
+        // Upsert on the same key updates in place rather than duplicating.
+        store.read_seen_upsert("s1", "", "/a.rs", -1, -1, "def456", true).unwrap();
+        let row = store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().unwrap();
+        assert_eq!(row.sha256, "def456");
+        assert!(row.stubbed);
+
+        // A different range is a distinct key, unaffected by the upsert.
+        assert!(store.read_seen_get("s1", "", "/a.rs", 10, 20).unwrap().is_none());
+
+        // Clearing one session leaves other sessions' rows intact.
+        store.read_seen_upsert("s2", "", "/a.rs", -1, -1, "xyz789", false).unwrap();
+        store.clear_read_seen(Some("s1")).unwrap();
+        assert!(store.read_seen_get("s1", "", "/a.rs", -1, -1).unwrap().is_none());
+        assert!(store.read_seen_get("s2", "", "/a.rs", -1, -1).unwrap().is_some());
+
+        // Clearing with None wipes every session.
+        store.clear_read_seen(None).unwrap();
+        assert!(store.read_seen_get("s2", "", "/a.rs", -1, -1).unwrap().is_none());
+    }
+
+    #[test]
+    fn read_seen_upsert_purges_rows_older_than_seven_days() {
+        let store = in_memory_store();
+        // Seed a stale row directly with an old seen_at timestamp.
+        let stale = (Utc::now() - chrono::Duration::days(8)).to_rfc3339();
+        store
+            .db
+            .execute(
+                "INSERT INTO read_seen \
+                 (session_id, agent_id, path, offset_n, limit_n, sha256, stubbed, seen_at) \
+                 VALUES ('s1', '', '/old.rs', -1, -1, 'stale', 0, ?1)",
+                rusqlite::params![stale],
+            )
+            .unwrap();
+        assert!(store.read_seen_get("s1", "", "/old.rs", -1, -1).unwrap().is_some());
+
+        // Any upsert triggers the prune, removing the stale row.
+        store.read_seen_upsert("s1", "", "/new.rs", -1, -1, "fresh", false).unwrap();
+        assert!(
+            store.read_seen_get("s1", "", "/old.rs", -1, -1).unwrap().is_none(),
+            "row older than seven days must be purged by the next upsert"
+        );
+        // The fresh row survives.
+        assert!(store.read_seen_get("s1", "", "/new.rs", -1, -1).unwrap().is_some());
     }
 }

@@ -1007,6 +1007,117 @@ fn is_assignment(raw: &str) -> bool {
     }
 }
 
+/// Commands that only set up the shell for the next segment. A
+/// `cd repo && cargo test` groups under `cargo`, not `cd`.
+const CONTEXT_ONLY: &[&str] = &[
+    "cd", "pushd", "popd", "export", "unset", "set", "source", ".", "true",
+    ":", "false", "local", "declare", "readonly", "shopt", "umask", "wait",
+];
+
+/// Wrappers whose own arguments come before the command they run, so the
+/// wrapper word is dropped and the next word is the real one.
+const WRAPPERS: &[&str] = &[
+    "sudo",
+    "command",
+    "builtin",
+    "exec",
+    "time",
+    "nohup",
+    "nice",
+    "env",
+];
+
+/// Wrapper flags that take a separate value (`sudo -u root cargo`,
+/// `nice -n 5 make`), so the value is skipped with the flag.
+const WRAPPER_FLAGS_WITH_VALUE: &[&str] =
+    &[
+        "-u", "-g", "-p", "-U", "-C", "-D", "-n"
+    ];
+
+/// Strip one level of enclosing subshell parentheses from a command label.
+fn strip_wrapping_subshell(text: &str) -> &str {
+    let mut s = text.trim();
+    loop {
+        if s.len() < 2 || !s.starts_with('(') || !s.ends_with(')') {
+            return s;
+        }
+        let inner = &s[1..s.len() - 1];
+        let mut depth = 0usize;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut closes_at_end = true;
+        for c in inner.chars() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match quote {
+                Some(q) => {
+                    if c == '\\' && q == '"' {
+                        escaped = true;
+                    } else if c == q {
+                        quote = None;
+                    }
+                }
+                None => match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        if depth == 0 {
+                            closes_at_end = false;
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if !closes_at_end || depth != 0 || quote.is_some() {
+            return s;
+        }
+        s = inner.trim();
+    }
+}
+
+/// Strip trailing background markers (`&`) from a command label.
+fn strip_trailing_background(text: &str) -> &str {
+    let mut s = text.trim();
+
+    while s.ends_with('&') {
+        s = &s[..s.len() - 1].trim_end();
+    }
+
+    s
+}
+
+/// First command word of a label - the report's grouping key
+/// (`git status` and `git diff` both group under `git`).
+/// Subshell parentheses and trailing background markers are removed
+/// before the label is parsed.
+///
+/// Context-only segments (`cd`, `export`), wrappers and environment
+/// assignments are skipped, so a list groups under the command that
+/// produced the output.
+pub fn group_key(label: &str) -> String {
+    let text = strip_wrapping_subshell(strip_trailing_background(label));
+    let mut scan = Scanner::new(text);
+    if scan.list(false).is_err() || !scan.pending.is_empty() || scan.heredoc {
+        return "(unknown)".to_string();
+    }
+    let segs = match segments(text, &scan.toks) { Ok(s) => s, Err(_) => return "(unknown)".to_string() };
+    for seg in &segs {
+        let Some(cmd) = seg.cmd.as_deref() else { continue };
+        let mut words = std::iter::once(cmd).chain(seg.args.iter().map(String::as_str));
+        while let Some(word) = words.next() {
+            if WRAPPER_FLAGS_WITH_VALUE.contains(&word) { words.next(); continue; }
+            if is_assignment(word) || word.starts_with('-') || WRAPPERS.contains(&word) { continue; }
+            if CONTEXT_ONLY.contains(&word) { break; }
+            return word.to_string();
+        }
+    }
+    "(unknown)".to_string()
+}
+
 fn plain_param(text: &[u8]) -> bool {
     let name = match text.first() {
         Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {
@@ -1435,5 +1546,49 @@ mod tests {
         assert!(!is_assignment("1X=2"));
         assert!(!is_assignment("--flag=1"));
         assert!(!is_assignment("\"A\"=b"));
+    }
+
+    #[test]
+    fn group_key_takes_first_token() {
+        assert_eq!(group_key("git status --short"), "git");
+        assert_eq!(group_key("Read"), "Read");
+        assert_eq!(group_key("") , "(unknown)");
+    }
+
+    #[test]
+    fn group_key_skips_setup_segments() {
+        // `cd` / `export` / assignments produce no citable output, so the
+        // list groups under the command that did.
+        assert_eq!(group_key("cd /repo && cargo test"), "cargo");
+        assert_eq!(group_key("cd /repo"), "(unknown)");
+        assert_eq!(group_key("cd /repo;cargo test"), "cargo");
+        assert_eq!(group_key("sudo -u root cargo test"), "cargo");
+        assert_eq!(group_key("export A=1 && rg foo"), "rg");
+        assert_eq!(group_key("FOO=1 cargo test"), "cargo");
+        assert_eq!(group_key("nice -n 5 make"), "make");
+        assert_eq!(group_key("git status | head"), "git");
+        assert_eq!(group_key("a && b && c"), "a");
+        assert_eq!(group_key("") , "(unknown)");
+        assert_eq!(group_key("git status --short"), "git");
+        assert_eq!(group_key("(cargo test)"), "cargo");
+        assert_eq!(group_key("(cd repo && cargo test)"), "cargo");
+        assert_eq!(group_key("cargo test &"), "cargo");
+        assert_eq!(group_key("(cargo test) &"), "cargo");
+        assert_eq!(group_key("(cd repo && cargo test) &"), "cargo");
+        assert_eq!(group_key("( cargo test )"), "cargo");
+        assert_eq!(group_key("nohup cargo test &"), "cargo");
+    }
+
+    #[test]
+    fn quoting_hides_separators_from_grouping() {
+        assert_eq!(group_key("printf '%s;%s' a b"), "printf");
+        assert_eq!(group_key("echo 'a && b'"), "echo");
+    }
+
+    #[test]
+    fn wrappers_group_under_the_command_they_run() {
+        assert_eq!(group_key("env VAR=1 cargo test"), "cargo");
+        assert_eq!(group_key("sudo -u root cargo test"), "cargo");
+        assert_eq!(group_key("nice -n 5 make"), "make");
     }
 }

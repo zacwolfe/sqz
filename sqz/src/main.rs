@@ -115,9 +115,15 @@ enum Command {
         /// Repair what doctor can repair on its own: remove log rows
         /// where a token-estimator bug recorded output larger than
         /// input (sqz-mcp 1.6.x). The database is backed up to
-        /// `<db>.bak-<date>` first.
+        /// `<db>.bak-<date>` first. Also replace the outdated sqz
+        /// block in this project's `CLAUDE.md` and `.claude/CLAUDE.md`.
         #[arg(long)]
         fix: bool,
+        /// With `--fix`, also refresh the sqz block in `CLAUDE.md` and
+        /// `.claude/CLAUDE.md` of every project sqz has logged output for,
+        /// not only the current directory.
+        #[arg(long, requires = "fix")]
+        all_known_projects: bool,
     },
 
     /// Compress text from stdin or a positional argument.
@@ -517,7 +523,7 @@ fn main() {
         }
 
         Some(Command::Init { yes, global, only, skip, ci }) => cmd_init(yes, global, only, skip, ci),
-        Some(Command::Doctor { fix }) => std::process::exit(doctor::run(fix)),
+        Some(Command::Doctor { fix, all_known_projects }) => std::process::exit(doctor::run(fix, all_known_projects)),
         Some(Command::Compress { text, mode, verify, no_cache, cmd, no_abbrev, lossless }) => {
             cmd_compress(text, &mode, verify, no_cache, cmd, no_abbrev, lossless)
         }
@@ -1136,7 +1142,7 @@ fn cmd_init(skip_confirm: bool, global: bool, only: Option<String>, skip: Option
     if let Err(e) = std::fs::create_dir_all(&preset_dir) {
         eprintln!("[sqz] ✗ warning: could not create preset dir {}: {e}", preset_dir.display());
     } else if !preset_path.exists() {
-        match std::fs::write(&preset_path, DEFAULT_PRESET_TOML) {
+        match std::fs::write(&preset_path, sqz_engine::default_preset_toml()) {
             Ok(()) => println!("[sqz] ✓ default preset written to {}", preset_path.display()),
             Err(e) => eprintln!("[sqz] ✗ warning: could not write preset: {e}"),
         }
@@ -1316,6 +1322,7 @@ fn cmd_compress(text: Option<String>, mode: &str, show_verify: bool, no_cache: b
     //   3. "stdin" (unknown source)
     if mode == "auto" && is_stdin {
         let label = cmd
+            .clone()
             .or_else(|| std::env::var("SQZ_CMD").ok())
             .unwrap_or_else(|| "stdin".to_string());
         let proxy = match CliProxy::new() {
@@ -1345,6 +1352,13 @@ fn cmd_compress(text: Option<String>, mode: &str, show_verify: bool, no_cache: b
 
     // Explicit mode override or positional text arg — use engine directly
     let engine = require_engine();
+
+    // The label is a pipeline setting, not a command. Log the caller's
+    // best known command instead, resolved the same way as the stdin path
+    // above, so stats group real commands rather than `auto`/`default`.
+    let label = cmd
+        .or_else(|| std::env::var("SQZ_CMD").ok())
+        .unwrap_or_else(|| "stdin".to_string());
 
     // Apply mode override if specified
     let result = match cli_proxy::catch_panic(|| match mode {
@@ -1384,7 +1398,7 @@ fn cmd_compress(text: Option<String>, mode: &str, show_verify: bool, no_cache: b
                 c.tokens_original,
                 c.tokens_compressed,
                 &c.stages_applied,
-                mode,
+                &label,
                 project_str.as_deref(),
             );
 
@@ -1783,7 +1797,7 @@ fn cmd_dashboard(port: u16) {
                             .collect();
                     }
                 }
-                // Per-command breakdown (from mode column).
+                // Per-command breakdown, grouped by command label.
                 if let Ok(commands) = store.per_command_breakdown() {
                     if let Ok(mut m) = metrics_handle.lock() {
                         m.per_command = commands
@@ -2812,6 +2826,11 @@ fn cmd_stats(session_id: Option<String>, project: Option<String>, breakdown: boo
         let cache_size: u64 = cache_entries.iter().map(|(_, sz)| sz).sum();
 
         let regret = engine.session_store().regret_stats().unwrap_or_default();
+        let stages = if let Some(ref dir) = project_dir {
+            engine.session_store().stage_breakdown_for_project(dir).unwrap_or_default()
+        } else {
+            engine.session_store().stage_breakdown().unwrap_or_default()
+        };
         let mut obj = serde_json::json!({
             "totalCompressions": cs.total_compressions,
             "tokensIn": cs.total_tokens_in,
@@ -2822,6 +2841,18 @@ fn cmd_stats(session_id: Option<String>, project: Option<String>, breakdown: boo
             "cacheSize": cache_size,
             "regretReruns": regret.reruns,
             "regretExpands": regret.expands,
+            "stages": stages
+                .iter()
+                .map(|(stage, tin, tout, count)| serde_json::json!({
+                    "stage": stage,
+                    "rows": count,
+                    "tokensIn": tin,
+                    "tokensOut": tout,
+                    "tokensSaved": tin.saturating_sub(*tout),
+                }))
+                .collect::<Vec<_>>(),
+            "stageNote": "A row is credited in full to every stage it ran; \
+                          per-stage token totals overlap and must NOT be summed.",
         });
         if let Some(ref a) = cost_opts {
             let est = sqz_engine::estimate_saved_cost(cs.tokens_saved(), a);
@@ -2839,7 +2870,13 @@ fn cmd_stats(session_id: Option<String>, project: Option<String>, breakdown: boo
 
     // Handle --project list
     if project.as_deref() == Some("list") {
-        let projects = engine.session_store().list_projects().unwrap_or_default();
+        let projects = match engine.session_store().list_projects() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[sqz] cannot list projects: {e}");
+                std::process::exit(1);
+            }
+        };
         if projects.is_empty() {
             println!("{}", colors::yellow("[sqz] No per-project data yet. New compressions will be tagged automatically."));
             return;
@@ -3071,6 +3108,64 @@ fn cmd_stats(session_id: Option<String>, project: Option<String>, breakdown: boo
         }
     }
 
+    // Per-stage attribution (from stages_applied). Shown whenever at
+    // least one row recorded a stage; older rows predate attribution.
+    // One row is credited in full to every stage it ran, so these token
+    // totals overlap and must not be summed.
+    let stage_rows = if let Some(ref dir) = project_dir {
+        engine.session_store().stage_breakdown_for_project(dir).unwrap_or_default()
+    } else {
+        engine.session_store().stage_breakdown().unwrap_or_default()
+    };
+    if !stage_rows.is_empty() {
+        println!();
+        println!("  {}", colors::bold(&colors::cyan("🧩 Stage Attribution")));
+        println!("  {}", colors::dim(&"─".repeat(70)));
+        println!(
+            "  {:<20} {:>6} {:>10} {:>10} {:>7}",
+            "stage", "rows", "tokens in", "out", "saved"
+        );
+        println!("  {}", colors::dim(&"─".repeat(70)));
+        for (stage, tin, tout, cnt) in &stage_rows {
+            let pct = if *tin > 0 {
+                ((tin - tout) as f64 / *tin as f64 * 100.0) as u32
+            } else {
+                0
+            };
+            let pct_str = format!("{pct}%");
+            let pct_colored = if pct > 70 {
+                colors::bright_green(&pct_str)
+            } else if pct > 30 {
+                colors::green(&pct_str)
+            } else if pct > 0 {
+                colors::yellow(&pct_str)
+            } else {
+                colors::dim(&pct_str)
+            };
+            let stage_display = if stage.chars().count() > 18 {
+                let cut: String = stage.chars().take(17).collect();
+                format!("{cut}…")
+            } else {
+                stage.clone()
+            };
+            let pad_needed = 20usize.saturating_sub(stage_display.len());
+            let padded = format!("{}{}", colors::magenta(&stage_display), " ".repeat(pad_needed));
+            println!(
+                "  {} {:>6} {:>10} {:>10} {:>7}",
+                padded, cnt, tin, tout, pct_colored,
+            );
+        }
+        println!("  {}", colors::dim(&"─".repeat(70)));
+        println!(
+            "  {}",
+            colors::dim("A row is credited in full to every stage it ran: stage token")
+        );
+        println!(
+            "  {}",
+            colors::dim("totals overlap and must NOT be summed.")
+        );
+    }
+
     println!();
 }
 
@@ -3221,7 +3316,7 @@ fn cmd_discover(days: u32) {
         }
     };
 
-    println!("sqz discover — missed savings analysis (last {} days)", days);
+    println!("sqz discover — savings analysis (all time, {} days)", days);
     println!("{}", "─".repeat(50));
 
     if stats.total_compressions == 0 {
@@ -3765,6 +3860,30 @@ fn default_vizit_db_path() -> std::path::PathBuf {
 
 // ── Hook command ──────────────────────────────────────────────────────────
 
+/// The `session_id` a hook payload names, if it carries a parseable one.
+fn precompact_session_id(input: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()?
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// Drop the read-dedup rows a PreCompact payload describes. A payload
+/// naming a session clears only that conversation's rows; one without a
+/// parseable session clears every row, because a stub left behind for a
+/// conversation the host no longer describes would send the model back
+/// for text it can no longer hold. A store error is logged, never fatal:
+/// the host must proceed with compaction.
+fn clear_read_seen_for_precompact(store: &sqz_engine::SessionStore, input: &str) {
+    match store.clear_read_seen(precompact_session_id(input).as_deref()) {
+        Ok(()) => {}
+        Err(e) => eprintln!("[sqz] precompact: read dedup clear failed: {e}"),
+    }
+}
+
 /// `sqz hook <tool>` — process a PreToolUse hook invocation.
 /// Reads JSON from stdin, rewrites bash commands to pipe through sqz.
 fn cmd_hook(tool: &str) {
@@ -3794,6 +3913,10 @@ fn cmd_hook(tool: &str) {
         match SqzEngine::new() {
             Ok(engine) => {
                 engine.cache_manager().notify_compaction();
+                // Read dedup stubs point at text the conversation already
+                // saw; compaction may have dropped it from context, so the
+                // dedup rows for this conversation go with it.
+                clear_read_seen_for_precompact(engine.session_store(), &input);
                 eprintln!("[sqz] precompact: marked cached refs stale");
             }
             Err(e) => {
@@ -3919,29 +4042,3 @@ fn install_completions(hook: &ShellHook) {
         Err(_) => {} // silently skip — completions are optional
     }
 }
-
-const DEFAULT_PRESET_TOML: &str = r#"[meta]
-name = "default"
-version = "1"
-description = "Default sqz preset"
-
-[compression]
-keep_fields.enabled = false
-strip_fields.enabled = false
-condense.enabled = true
-strip_nulls.enabled = true
-flatten.enabled = false
-truncate_strings.enabled = false
-collapse_arrays.enabled = false
-custom_transforms.enabled = false
-
-[budget]
-window_size = 200000
-warning_threshold = 0.70
-ceiling_threshold = 0.85
-default_agent_budget = 50000
-
-[terse_mode]
-enabled = false
-level = "moderate"
-"#;
