@@ -152,6 +152,7 @@ same way. A fixture not listed did not move.
 | 13 | `670ee43` | none of the ten; an MCP `text` result carrying ANSI color goes 31630 -> 25330 bytes in `post_hook::tests::mcp_realistic_ansi_output_is_shrunk`, and a 200-object JSON array goes 33983 -> 22381 bytes in `post_hook::tests::mcp_json_fixture_200_objects_is_minified` (`3e3ac1f`); on real MCP traffic, 0 of 143,170 tokens saved at `068f462` and 7,419 of 143,555 (5.2%) at `51aa65c`, by the reviewer's replay |
 | 14 | `23a1324` | none of the ten; the CLAUDE.md guidance block `sqz init` writes goes 4257 -> 969 bytes, 1064 -> 242 tokens |
 | 15 | `908ca88` | none of the ten; off by default (`SQZ_READ_DEDUP=1`); a repeat `Read` of an unchanged 3,891-byte fixture is answered with a 180-byte note; the kill switch's precedence is pinned by `90647e2` |
+| 16 | `9485690` | none of the ten; Cursor Shell input, detected by its top-level `cursor_version`, gets the grouped rewrite; on the reviewer's replay of 5,538 logged Cursor inputs, 2,489 are rewritten (44.9%), against 1,058 (19.1%) before |
 
 Fix 02's row used to carry `38653` and a `4000-token` cap; both were wrong.
 `pub const DEFAULT_MAX_TOKENS: u32 = 8000;` is the first line of
@@ -1269,62 +1270,76 @@ rows above the cap should be read as capped.
 
 ## Cursor coverage (2026-12)
 
-Cursor imports Claude Code's hooks, so its Shell calls run through
-`sqz hook claude` and appear in the same hook logs as Claude Code. This
-section is dated 2026-12 and records the work done in response to a review
-of those logs.
+Cursor imports the hooks in the user's Claude Code settings, so sqz reaches
+Cursor's Shell calls through `sqz hook claude`. The findings below come from
+Cursor 3.27.12's own hook logs and app bundle, and from sqz's session
+database, read by the reviewer on the user's machine in 2026-12.
 
-The review found:
+1. Cursor maps the Claude Code matcher `Bash|PowerShell` to its own `Shell`
+   tool and runs `sqz hook claude` before every Shell call: 12,223 runs in the
+   logs, all exit 0.
+2. Cursor applies sqz's `updatedInput` with no permission field; only
+   `permission: "deny"` stops a call. Each logged rewrite has a
+   `compression_log` row about 2 seconds later.
+3. Cursor's approval check sees the original command: an allowlisted command
+   ran without a prompt even though its rewritten form starts with `set`, so
+   rewriting more commands adds no prompts.
+4. Cursor's hook input carries no `permission_mode`, so before `9485690`
+   `claude_rewrite` treated it as Claude Code outside bypass mode and
+   rewrote only flat commands.
+5. Cursor ignores PostToolUse output for Shell and Read, so `sqz hook
+   claude-post` is a no-op there: 3,070 runs, all with empty output, 34 ms
+   median. It is left as it is.
+6. Every logged Cursor Shell input has `tool_input` keys
+   `{command, cwd, timeout}` or `{command, cwd}`, never a background flag.
+   The top level carries `cursor_version`, `tool_name: "Shell"`,
+   `hook_event_name: "preToolUse"`, the conversation, generation, session
+   and tool-use ids, `model`, `workspace_roots`, `transcript_path`, and
+   `cwd`, and never `permission_mode`.
 
-1. Cursor imports Claude Code's hook config: it maps its `Bash` and
-   `PowerShell` tools to `Shell` and runs `sqz hook claude` before every
-   Shell call (12,223 runs, all exit 0).
-2. Cursor applies sqz's `updatedInput` rewrite without a permission field;
-   only `permission: "deny"` stops a call, proven by `compression_log` rows
-   written about 2 seconds after the hook run.
-3. The approval screen shows the user the original command, and allowlisted
-   raw commands run unprompted even when the rewritten form starts with
-   `set`, so more rewrites add no prompts.
-4. Cursor's payload carries no `permission_mode`, so `claude_rewrite` treated
-   it as Claude Code outside bypass mode and rewrote only flat commands.
-5. The PostToolUse fallback is a no-op under Cursor (3,070 empty runs, 34 ms
-   median), so it is left as is.
-6. A Cursor Shell payload has `tool_input` = `{command, cwd, timeout}` or
-   `{command, cwd}` with no background flag; the top level carries
-   `cursor_version`, `tool_name: "Shell"`, `hook_event_name: "preToolUse"`,
-   the conversation, generation, session and tool_use ids, `model`,
-   `workspace_roots`, `transcript_path`, and `cwd`, and never
-   `permission_mode`.
+`9485690` detects Cursor input by its top-level `cursor_version` string and
+gives it the rewrite Claude Code gets in bypass mode: flat commands without
+the allow-rule check, and grouped commands through `shell_scan::plan`. Claude
+Code input and PowerShell behave as before.
 
-The replay table below is the reviewer's, from a replay of 2026-12-05 against
-the hook logs at `068f462`. Today's behavior matches the "as shipped" row.
+The reviewer's replay on 2026-12-05, at `068f462`, before `9485690`: 1,826
+logged Cursor inputs from 2026-11-15 to 2026-12-04, fed to `sqz hook claude`,
+which only prints JSON.
 
-| row | rewritten calls | total Shell calls | share |
-| --- | ---: | ---: | ---: |
-| as shipped (Claude Code rules, what Cursor actually ran through) | 251 | 1,826 | 13.7% |
-| bypass mode (the grouped rewrite path) | 610 | 1,826 | 33.4% |
+| input | rewritten |
+| --- | ---: |
+| as Cursor sends them | 251 (13.7%) |
+| with `permission_mode: "bypassPermissions"` added, the prediction for `9485690` | 610 (33.4%) |
 
-The table replays what shipped. The bypass row is a prediction for task 1,
-not a replay of it; a real replay needs Cursor's logs.
+What `shell_scan::plan` refused in that replay:
 
-What changed: task 1's cherry-picked commit `9485690` (fix(hooks): give
-Cursor input the grouped rewrite path) detects Cursor input by the top-level
-`cursor_version` string and gives it the grouped rewrite path. Claude Code
-default behavior and PowerShell are unchanged.
-
-One caveat: the Cursor logs also carry a "Loaded Claude user hooks" line,
-which is why the reviewer could see sqz's hooks in the first place. The agent
-does not check that line, so read it as context for reading the logs, not as a
-mechanism.
-
-Open item: 1,235 of 1,826 Shell calls (67.6%) were refused as `StateChange`,
-and whether those can be rewritten safely still needs a manual check against
-Cursor. The refusal breakdown:
-
-| refusal | count |
+| refusal | inputs |
 | --- | ---: |
 | `StateChange` | 1,235 |
 | already wrapped | 67 |
 | `Unparsed` | 36 |
 | `AlreadySqz` | 8 |
 | `Background` | 8 |
+
+The reviewer's replay on 2026-12-06, at `9825b79`, after `9485690`: 5,538
+Cursor Shell inputs from every Cursor hooks log present that day (2026-10-05
+to 2026-12-06), deduplicated by `tool_use_id`.
+
+| input | rewritten |
+| --- | ---: |
+| as logged | 2,489 (44.9%) |
+| `cursor_version` removed, the behavior before `9485690` | 1,058 (19.1%) |
+| `cursor_version` removed and bypass mode added, the prediction | 2,489 (44.9%) |
+
+The new code and the prediction agree on every input, and every hook run
+exited 0. The two replays draw on different sets of logs, so compare
+percentages within a table, not across them. Both replays count rewrites the
+hook would make; neither measures tokens saved in Cursor sessions.
+
+Caveat: all of this works only while Cursor imports Claude Code user hooks.
+A user can confirm that Cursor still does by finding the line
+"Loaded Claude user hooks" in a Cursor hooks log.
+
+Open item: 1,235 of the 1,826 inputs in the first replay were refused as
+`StateChange`. If Cursor's shell keeps no state between calls, those could
+be rewritten too, but that needs a manual check in Cursor first.
