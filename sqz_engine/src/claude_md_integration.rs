@@ -60,6 +60,15 @@ pub fn claude_md_path(project_dir: &Path) -> PathBuf {
     project_dir.join("CLAUDE.md")
 }
 
+/// Both places a project can keep `CLAUDE.md`: the root file Claude Code
+/// reads, and the `.claude/` twin some teams commit instead.
+pub fn claude_md_paths(project_dir: &Path) -> [PathBuf; 2] {
+    [
+        claude_md_path(project_dir),
+        project_dir.join(".claude").join("CLAUDE.md"),
+    ]
+}
+
 /// Compute the path of the user-level `~/.claude.json` config.
 ///
 /// This is where Claude Code stores its `mcpServers` map. Registering
@@ -125,13 +134,18 @@ fn claude_md_has_sqz_block(content: &str) -> bool {
     content.contains(CLAUDE_MD_BEGIN)
 }
 
-/// Bytes of the sqz block in the project's `CLAUDE.md`, markers included.
+/// Bytes of the sqz block in the `CLAUDE.md` at `path`, markers included.
 ///
 /// This is the text Claude Code loads into every request from that file.
-pub fn claude_md_block_bytes(project_dir: &Path) -> Option<usize> {
-    let content = std::fs::read_to_string(claude_md_path(project_dir)).ok()?;
+pub fn claude_md_file_block_bytes(path: &Path) -> Option<usize> {
+    let content = std::fs::read_to_string(path).ok()?;
     let (start, end) = claude_md_block_range(&content)?;
     Some(end - start)
+}
+
+/// Bytes of the sqz block in the project's `CLAUDE.md`, markers included.
+pub fn claude_md_block_bytes(project_dir: &Path) -> Option<usize> {
+    claude_md_file_block_bytes(&claude_md_path(project_dir))
 }
 
 /// Whether `sqz init` would replace the sqz block in `CLAUDE.md` for `sqz_path`.
@@ -166,8 +180,8 @@ fn claude_md_block_sqz_path(block: &str) -> Option<&str> {
 }
 
 /// Compare the `CLAUDE.md` block against what this version writes for the same binary.
-pub fn claude_md_guidance_state(project_dir: &Path) -> SteeringState {
-    let Ok(content) = std::fs::read_to_string(claude_md_path(project_dir)) else {
+pub fn claude_md_file_state(path: &Path) -> SteeringState {
+    let Ok(content) = std::fs::read_to_string(path) else {
         return SteeringState::Missing;
     };
     let Some((start, end)) = claude_md_block_range(&content) else {
@@ -182,20 +196,40 @@ pub fn claude_md_guidance_state(project_dir: &Path) -> SteeringState {
     }
 }
 
+/// The sqz binary path recorded in the file's block, if it has one.
+///
+/// Doctor prices a stale file against the block *that file's* binary
+/// would get, so it needs the path read back out before choosing the
+/// fallback.
+pub fn claude_md_file_sqz_path(path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let (start, end) = claude_md_block_range(&content)?;
+    claude_md_block_sqz_path(&content[start..end]).map(str::to_string)
+}
+
+/// Compare the `CLAUDE.md` block against what this version writes for the same binary.
+pub fn claude_md_guidance_state(project_dir: &Path) -> SteeringState {
+    claude_md_file_state(&claude_md_path(project_dir))
+}
+
 /// Rewrite a stale `CLAUDE.md` block in place, keeping its sqz binary while that resolves.
-pub fn refresh_claude_md_guidance(project_dir: &Path, fallback_sqz_path: &str) -> Result<bool> {
-    if claude_md_guidance_state(project_dir) != SteeringState::Stale {
+pub fn refresh_claude_md_file(path: &Path, fallback_sqz_path: &str) -> Result<bool> {
+    if claude_md_file_state(path) != SteeringState::Stale {
         return Ok(false);
     }
-    let path = claude_md_path(project_dir);
-    let content = std::fs::read_to_string(&path)
+    let content = std::fs::read_to_string(path)
         .map_err(|e| SqzError::Other(format!("failed to read {}: {e}", path.display())))?;
     let sqz_path = claude_md_block_range(&content)
         .and_then(|(start, end)| claude_md_block_sqz_path(&content[start..end]))
         .filter(|p| crate::tool_hooks::resolve_sqz_binary(p).is_some())
         .unwrap_or(fallback_sqz_path)
         .to_string();
-    write_claude_md_block(&path, &content, &sqz_path)
+    write_claude_md_block(path, &content, &sqz_path)
+}
+
+/// Rewrite a stale `CLAUDE.md` block in place, keeping its sqz binary while that resolves.
+pub fn refresh_claude_md_guidance(project_dir: &Path, fallback_sqz_path: &str) -> Result<bool> {
+    refresh_claude_md_file(&claude_md_path(project_dir), fallback_sqz_path)
 }
 
 /// Swap the sqz block in `content` for this version's; the text around it keeps its bytes.
@@ -997,5 +1031,56 @@ mod tests {
             claude_md_block_bytes(&dir.path().join("missing")),
             None
         );
+    }
+
+    #[test]
+    fn claude_md_paths_cover_the_root_file_and_the_claude_twin() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(
+            claude_md_paths(dir.path()),
+            [
+                dir.path().join("CLAUDE.md"),
+                dir.path().join(".claude").join("CLAUDE.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_level_helpers_work_on_the_claude_twin() {
+        let dir = TempDir::new().unwrap();
+        let twin = dir.path().join(".claude").join("CLAUDE.md");
+        std::fs::create_dir_all(twin.parent().unwrap()).unwrap();
+        let (head, tail) = ("# Team\n\nPrefer small diffs.\n\n", "\n\n## After\n\nKeep me.\n");
+        std::fs::write(&twin, format!("{head}{}{tail}", old_block("/gone/sqz"))).unwrap();
+
+        assert_eq!(claude_md_file_state(&twin), SteeringState::Stale);
+        let bytes = claude_md_file_block_bytes(&twin).unwrap();
+        assert!(bytes > 0);
+        assert!(refresh_claude_md_file(&twin, "/fallback/sqz").unwrap());
+        let block = claude_md_guidance_block("/fallback/sqz");
+        assert_eq!(
+            std::fs::read_to_string(&twin).unwrap(),
+            format!("{head}{}{tail}", block.trim_end_matches('\n'))
+        );
+        assert_eq!(claude_md_file_state(&twin), SteeringState::Current);
+        assert!(!refresh_claude_md_file(&twin, "/fallback/sqz").unwrap());
+    }
+
+    #[test]
+    fn file_sqz_path_reads_the_block_or_returns_none() {
+        let dir = TempDir::new().unwrap();
+        let twin = dir.path().join(".claude").join("CLAUDE.md");
+        std::fs::create_dir_all(twin.parent().unwrap()).unwrap();
+
+        // Block present: the binary it was written for comes back.
+        std::fs::write(&twin, old_block("/old/bin/sqz")).unwrap();
+        assert_eq!(claude_md_file_sqz_path(&twin).as_deref(), Some("/old/bin/sqz"));
+
+        // No block at all: nothing to read back.
+        std::fs::write(&twin, "# Only mine\n").unwrap();
+        assert_eq!(claude_md_file_sqz_path(&twin), None);
+
+        // Missing file: nothing to read back.
+        assert_eq!(claude_md_file_sqz_path(&dir.path().join("missing")), None);
     }
 }

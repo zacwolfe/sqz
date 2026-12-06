@@ -105,7 +105,11 @@ pub struct Managed {
     pub kiro_project: SteeringState,
     pub agents_md: SteeringState,
     pub zed_rules: SteeringState,
-    pub claude_md: SteeringState,
+    /// The canonicalized current directory, which decides whether `--fix`
+    /// alone reaches every stale `CLAUDE.md` file.
+    pub project_dir: PathBuf,
+    /// Stale `CLAUDE.md` files with their extra bytes, sorted by path.
+    pub claude_md_stale: Vec<(PathBuf, usize)>,
     pub cursor_rules: SteeringState,
     pub windsurf_rules: SteeringState,
     pub cline_rules: SteeringState,
@@ -186,7 +190,6 @@ pub fn diagnose(tools: &[ToolStatus], activity: &Activity, managed: &Managed) ->
     for (file, state) in [
         ("AGENTS.md", managed.agents_md),
         (".rules", managed.zed_rules),
-        ("CLAUDE.md", managed.claude_md),
     ] {
         if state == SteeringState::Stale {
             problems.push(Problem {
@@ -198,6 +201,26 @@ pub fn diagnose(tools: &[ToolStatus], activity: &Activity, managed: &Managed) ->
                 )),
             });
         }
+    }
+    if !managed.claude_md_stale.is_empty() {
+        let extra: usize = managed.claude_md_stale.iter().map(|(_, bytes)| bytes).sum();
+        let head = format!(
+            "{} CLAUDE.md files carry an outdated sqz block, about {} extra tokens on every request in those projects",
+            managed.claude_md_stale.len(),
+            approx_tokens(extra)
+        );
+        let paths: Vec<PathBuf> = managed.claude_md_stale.iter().map(|(p, _)| p.clone()).collect();
+        problems.push(Problem {
+            message: format!(
+                "{head}\n{}",
+                paths.iter().map(|p| format!("      {}", p.display())).collect::<Vec<_>>().join("\n")
+            ),
+            fix: Some(if managed.claude_md_stale.iter().all(|(p, _)| within(p, &managed.project_dir)) {
+                FIX_CMD.to_string()
+            } else {
+                "sqz doctor --fix --all-known-projects".to_string()
+            }),
+        });
     }
     let stale_rules: Vec<&str> = [
         ("Cursor", managed.cursor_rules),
@@ -585,14 +608,106 @@ fn guidance_block_copies(path: &Path, label: &str) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// The sqz `CLAUDE.md` block across the projects sqz has seen: how many
-/// carry it and the size of the largest block (not the sum), because the
-/// doctor line reports a per-session figure, so summing across projects
-/// would overstate it.
+/// Every project directory sqz knows about, current one included.
+///
+/// A store failure means no rows, so the current directory alone remains;
+/// missing directories are dropped so `--fix` never touches paths that
+/// have gone away, and the result is deduped and sorted for stable output.
+fn known_projects(current: &Path, rows: sqz_engine::Result<Vec<(String, u32, u64)>>) -> Vec<PathBuf> {
+    let mut projects: Vec<PathBuf> = rows
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(dir, _, _)| PathBuf::from(dir))
+        .chain(std::iter::once(current.to_path_buf()))
+        .filter(|p| p.is_dir())
+        .map(|p| std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    projects.sort();
+    projects.dedup();
+    projects
+}
+
+/// Stale `CLAUDE.md` files across the given projects, sorted by path.
+///
+/// User-authored files without the sentinel and missing files are not
+/// stale, so only sqz's own block is ever a candidate.
+fn stale_claude_md_files(projects: &[PathBuf]) -> Vec<PathBuf> {
+    let mut stale: Vec<PathBuf> = projects
+        .iter()
+        .flat_map(|dir| sqz_engine::claude_md_paths(dir))
+        .filter(|path| sqz_engine::claude_md_file_state(path) == SteeringState::Stale)
+        .collect();
+    stale.sort();
+    stale
+}
+
+/// One stale `CLAUDE.md` file priced against the block its own binary
+/// would get, falling back to `fallback_sqz_path` when that binary no
+/// longer resolves. The figure is the extra bytes, clamped at zero when
+/// the file's block is already the smaller one.
+fn stale_claude_md_entry(path: &Path, fallback_sqz_path: &str) -> (PathBuf, usize) {
+    let sqz_path = sqz_engine::claude_md_file_sqz_path(path)
+        .filter(|p| sqz_engine::resolve_sqz_binary(p).is_some())
+        .unwrap_or_else(|| fallback_sqz_path.to_string());
+    let current = sqz_engine::claude_md_guidance_block(&sqz_path).trim_end_matches('\n').len();
+    let extra = sqz_engine::claude_md_file_block_bytes(path)
+        .unwrap_or(0)
+        .saturating_sub(current);
+    (path.to_path_buf(), extra)
+}
+
+/// Whether `path` sits inside `dir`, comparing canonical forms when they
+/// exist so symlinks do not hide the containment.
+fn within(path: &Path, dir: &Path) -> bool {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    path.starts_with(dir)
+}
+
+/// Whether git already tracks the file, so a fix deserves a reminder to
+/// commit. Missing git or an untracked file both yield no note, which is
+/// the right silence for a doctor line.
+fn tracked_by_git_note(path: &Path) -> String {
+    let Some(name) = path.file_name() else {
+        return String::new();
+    };
+    let Some(parent) = path.parent() else {
+        return String::new();
+    };
+    let tracked = std::process::Command::new("git")
+        .arg("-C")
+        .arg(parent)
+        .args(["ls-files", "--error-unmatch"])
+        .arg(name)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if tracked {
+        "  (tracked by git; commit the change)".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The sqz binary to use when a file's recorded path no longer
+/// resolves: this running binary, so a fix never points the file at a
+/// stale install. Backslashes are flattened for Windows copy-paste.
+fn fallback_sqz_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| "sqz".to_string())
+}
+
+/// The sqz `CLAUDE.md` block across every file in the projects sqz has
+/// seen: how many carry it and the size of the largest block (not the
+/// sum), because the doctor line reports a per-session figure, so
+/// summing across projects would overstate it.
 fn claude_md_block_usage(projects: &[PathBuf]) -> (usize, usize) {
     let blocks: Vec<usize> = projects
         .iter()
-        .filter_map(|dir| sqz_engine::claude_md_block_bytes(dir))
+        .flat_map(|dir| sqz_engine::claude_md_paths(dir))
+        .filter_map(|path| sqz_engine::claude_md_file_block_bytes(&path))
         .collect();
     (blocks.len(), blocks.iter().max().copied().unwrap_or(0))
 }
@@ -618,7 +733,7 @@ fn claude_md_block_line(rows: sqz_engine::Result<Vec<(String, u32, u64)>>) -> St
         return "  CLAUDE.md block  in no known project".to_string();
     }
     format!(
-        "  CLAUDE.md block  {bytes} bytes in the largest of {count} project{}, ~{} tokens",
+        "  CLAUDE.md block  {bytes} bytes in the largest of {count} file{}, ~{} tokens",
         if count == 1 { "" } else { "s" },
         approx_tokens(bytes),
     )
@@ -673,7 +788,12 @@ fn cached_secrets(engine: &sqz_engine::SqzEngine) -> Vec<String> {
 
 /// Repair the sqz-managed state doctor knows how to repair. Every change
 /// is to something sqz wrote; user-authored files are never touched.
-fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &Path) -> Result<(), ()> {
+fn apply_fixes(
+    engine: &sqz_engine::SqzEngine,
+    managed: &Managed,
+    project_dir: &Path,
+    all_known_projects: bool,
+) -> Result<(), ()> {
     let store = engine.session_store();
     let secrets = cached_secrets(engine);
     if !secrets.is_empty() {
@@ -704,9 +824,7 @@ fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &
 
     // Refreshes keep the binary path each file already uses; current_exe
     // is only the fallback when that binary no longer exists.
-    let fallback = std::env::current_exe()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| "sqz".to_string());
+    let fallback = fallback_sqz_path();
     if managed.kiro_global == SteeringState::Stale {
         match sqz_engine::refresh_kiro_steering(&sqz_engine::kiro_user_steering_path(), true, &fallback) {
             Ok(_) => println!("  ok  --fix: refreshed ~/.kiro/steering/sqz.md"),
@@ -735,10 +853,17 @@ fn apply_fixes(engine: &sqz_engine::SqzEngine, managed: &Managed, project_dir: &
             Err(e) => println!("  ERR --fix: could not refresh {file}: {e}"),
         }
     }
-    if managed.claude_md == SteeringState::Stale {
-        match sqz_engine::refresh_claude_md_guidance(project_dir, &fallback) {
-            Ok(_) => println!("  ok  --fix: replaced the sqz guidance in CLAUDE.md with one current block"),
-            Err(e) => println!("  ERR --fix: could not refresh CLAUDE.md: {e}"),
+    for (path, _) in &managed.claude_md_stale {
+        if !all_known_projects && !within(path, project_dir) {
+            continue;
+        }
+        match sqz_engine::refresh_claude_md_file(path, &fallback) {
+            Ok(_) => println!(
+                "  ok  --fix: refreshed the sqz block in {}{}",
+                path.display(),
+                tracked_by_git_note(path)
+            ),
+            Err(e) => println!("  ERR --fix: could not refresh {}: {e}", path.display()),
         }
     }
     for (tool, state) in [
@@ -876,13 +1001,22 @@ fn claude_settings_paths(project_dir: &Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn collect_managed(project_dir: &Path, hook: &ShellHook) -> Managed {
+fn collect_managed(
+    project_dir: &Path,
+    hook: &ShellHook,
+    known: &[PathBuf],
+    fallback_sqz_path: &str,
+) -> Managed {
     Managed {
         kiro_global: sqz_engine::kiro_steering_state(&sqz_engine::kiro_user_steering_path(), true),
         kiro_project: sqz_engine::kiro_steering_state(&sqz_engine::kiro_steering_path(project_dir), false),
         agents_md: sqz_engine::agents_md_guidance_state(&sqz_engine::agents_md_path(project_dir)),
         zed_rules: sqz_engine::agents_md_guidance_state(&project_dir.join(".rules")),
-        claude_md: sqz_engine::claude_md_guidance_state(project_dir),
+        project_dir: std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf()),
+        claude_md_stale: stale_claude_md_files(known)
+            .into_iter()
+            .map(|path| stale_claude_md_entry(&path, fallback_sqz_path))
+            .collect(),
         cursor_rules: rules_state(project_dir, "Cursor"),
         windsurf_rules: rules_state(project_dir, "Windsurf"),
         cline_rules: rules_state(project_dir, "Cline"),
@@ -936,7 +1070,7 @@ fn collect_managed(project_dir: &Path, hook: &ShellHook) -> Managed {
 /// up the database), stale or duplicate sqz-managed Kiro steering, an
 /// outdated sqz shell block, and a Claude Code hook missing the allow
 /// rules and PostToolUse entry.
-pub fn run(fix: bool) -> i32 {
+pub fn run(fix: bool, all_known_projects: bool) -> i32 {
     let version = env!("CARGO_PKG_VERSION");
     println!("sqz doctor — {version}");
     println!();
@@ -966,9 +1100,11 @@ pub fn run(fix: bool) -> i32 {
     }
 
     let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let known = known_projects(&project_dir, store.list_projects());
+    let fallback = fallback_sqz_path();
     if fix {
-        let managed = collect_managed(&project_dir, &hook);
-        if apply_fixes(&engine, &managed, &project_dir).is_err() {
+        let managed = collect_managed(&project_dir, &hook, &known, &fallback);
+        if apply_fixes(&engine, &managed, &project_dir, all_known_projects).is_err() {
             return 2;
         }
     }
@@ -981,7 +1117,7 @@ pub fn run(fix: bool) -> i32 {
             }
         }
     }
-    let managed = collect_managed(&project_dir, &hook);
+    let managed = collect_managed(&project_dir, &hook, &known, &fallback);
 
     // ── Clients ─────────────────────────────────────────────────────
     let tools = collect_tool_statuses(&project_dir);
@@ -1112,7 +1248,8 @@ mod tests {
             kiro_project: SteeringState::Missing,
             agents_md: SteeringState::Missing,
             zed_rules: SteeringState::Missing,
-            claude_md: SteeringState::Missing,
+            project_dir: PathBuf::new(),
+            claude_md_stale: Vec::new(),
             cursor_rules: SteeringState::Missing,
             windsurf_rules: SteeringState::Missing,
             cline_rules: SteeringState::Missing,
@@ -1544,5 +1681,167 @@ mod tests {
         let formatted = claude_md_block_line(result);
         assert!(formatted.contains("cannot check"));
         assert!(!formatted.contains("tokens"));
+    }
+
+    #[test]
+    fn known_projects_includes_cwd_dedups_and_drops_missing() {
+        let current = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let missing = current.path().join("not-a-dir");
+        let rows = Ok(vec![
+            (other.path().display().to_string(), 1, 0),
+            (other.path().display().to_string(), 2, 0), // duplicate collapses
+            (missing.display().to_string(), 3, 0),      // not a directory
+            (current.path().display().to_string(), 4, 0), // duplicate of cwd
+        ]);
+        let got = known_projects(current.path(), rows);
+        let canon_current = std::fs::canonicalize(current.path()).unwrap();
+        let canon_other = std::fs::canonicalize(other.path()).unwrap();
+        assert_eq!(got.len(), 2, "duplicates collapse and the missing path is dropped: {got:?}");
+        assert!(got.contains(&canon_current), "cwd is always kept: {got:?}");
+        assert!(got.contains(&canon_other));
+        let mut sorted = got.clone();
+        sorted.sort();
+        assert_eq!(got, sorted);
+    }
+
+    #[test]
+    fn known_projects_keeps_cwd_when_store_fails() {
+        let current = tempfile::tempdir().unwrap();
+        let rows = Err(sqz_engine::SqzError::SessionStore(
+            rusqlite::Error::QueryReturnedNoRows));
+        let got = known_projects(current.path(), rows);
+        assert_eq!(got, vec![std::fs::canonicalize(current.path()).unwrap()]);
+    }
+
+    #[test]
+    fn stale_claude_md_files_finds_both_paths_sorted() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let old = "<!-- BEGIN sqz-claude-guidance (auto-installed by sqz init; remove this block to disable) -->\n\n## sqz\n\n- Shell: `/gone/sqz expand a1b2c3d4` (or paste the whole token\n\n<!-- END sqz-claude-guidance -->";
+        std::fs::write(root.join("CLAUDE.md"), format!("# Team\n\n{old}\n")).unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::write(root.join(".claude").join("CLAUDE.md"), format!("notes\n{old}\n")).unwrap();
+
+        let got = stale_claude_md_files(&[root.to_path_buf()]);
+        assert_eq!(got.len(), 2, "both the root and the .claude twin are stale: {got:?}");
+        assert!(got.contains(&root.join("CLAUDE.md")));
+        assert!(got.contains(&root.join(".claude").join("CLAUDE.md")));
+        let mut sorted = got.clone();
+        sorted.sort();
+        assert_eq!(got, sorted);
+    }
+
+    #[test]
+    fn stale_claude_md_files_skips_current_and_user_authored() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        // A current block is not stale.
+        let block = sqz_engine::claude_md_guidance_block("/usr/bin/sqz");
+        std::fs::write(root.join("CLAUDE.md"), format!("intro\n{block}")).unwrap();
+        // A user-authored file without the sentinel is not stale.
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::write(root.join(".claude").join("CLAUDE.md"), "# my own notes\n").unwrap();
+
+        let got = stale_claude_md_files(&[root.to_path_buf()]);
+        assert!(got.is_empty(), "a current block and a user-authored file are not stale: {got:?}");
+    }
+
+    #[test]
+    fn stale_claude_md_entry_prices_extra_bytes_against_current() {
+        let dir = tempfile::tempdir().unwrap();
+        // A stale block larger than the current guidance block, so the
+        // extra figure is positive. The body carries no `- Shell:` line,
+        // so the file's own binary cannot be read back and the fallback
+        // is what the block is priced against.
+        let stale = "<!-- BEGIN sqz-claude-guidance (auto-installed by sqz init; remove this block to disable) -->\n\n## sqz\n\n"
+            .to_string()
+            + &"legacy line\n".repeat(200)
+            + "<!-- END sqz-claude-guidance -->";
+        let path = dir.path().join("CLAUDE.md");
+        std::fs::write(&path, format!("intro\n{stale}\noutro\n")).unwrap();
+
+        let fallback = "/no/such/sqz";
+        let (got_path, extra) = stale_claude_md_entry(&path, fallback);
+        assert_eq!(got_path, path);
+        let block_bytes = sqz_engine::claude_md_file_block_bytes(&path).unwrap();
+        let current = sqz_engine::claude_md_guidance_block(fallback).trim_end_matches('\n').len();
+        assert_eq!(extra, block_bytes - current);
+        assert!(extra > 0, "the stale block is larger than the current one: {extra}");
+    }
+
+    #[test]
+    fn stale_claude_md_entry_is_zero_when_block_is_already_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("CLAUDE.md");
+        let block = sqz_engine::claude_md_guidance_block("/usr/bin/sqz");
+        std::fs::write(&path, format!("intro\n{block}")).unwrap();
+        // Whether `/usr/bin/sqz` resolves or the fallback is used, the
+        // block equals the current guidance, so the extra clamps to zero.
+        let (_got_path, extra) = stale_claude_md_entry(&path, "/usr/bin/sqz");
+        assert_eq!(extra, 0);
+    }
+
+    #[test]
+    fn within_detects_containment() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("sub");
+        std::fs::create_dir_all(&inner).unwrap();
+        let file = inner.join("CLAUDE.md");
+        std::fs::write(&file, "x").unwrap();
+        assert!(within(&file, dir.path()), "a file under dir is within it");
+        assert!(within(dir.path(), dir.path()), "dir is within itself");
+
+        let other = tempfile::tempdir().unwrap();
+        assert!(!within(&file, other.path()), "a file in one tempdir is not within another");
+    }
+
+    #[test]
+    fn tracked_by_git_note_is_empty_outside_a_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("CLAUDE.md");
+        std::fs::write(&path, "x").unwrap();
+        // A tempdir is not a git repository, so there is no note.
+        assert_eq!(tracked_by_git_note(&path), "");
+    }
+
+    #[test]
+    fn tracked_by_git_note_flags_a_tracked_file() {
+        // Skip when git is unavailable; the note is silent then by design.
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .expect("git failed to run")
+        };
+        git(&["init", "-q"]);
+        let path = dir.path().join("CLAUDE.md");
+        std::fs::write(&path, "x").unwrap();
+        // Untracked: no note.
+        assert_eq!(tracked_by_git_note(&path), "");
+        // Staged (tracked in the index) is enough; no commit needed.
+        git(&["add", "CLAUDE.md"]);
+        assert_eq!(tracked_by_git_note(&path), "  (tracked by git; commit the change)");
+    }
+
+    #[test]
+    fn claude_md_block_usage_counts_files_not_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let block = sqz_engine::claude_md_guidance_block("/usr/bin/sqz");
+        // Both the root and the .claude twin carry a block in one project.
+        std::fs::write(dir.path().join("CLAUDE.md"), format!("intro\n{block}")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(dir.path().join(".claude").join("CLAUDE.md"), format!("intro\n{block}")).unwrap();
+
+        let one = sqz_engine::claude_md_file_block_bytes(&dir.path().join("CLAUDE.md")).unwrap();
+        let (count, reported) = claude_md_block_usage(&[dir.path().to_path_buf()]);
+        assert_eq!(count, 2, "two files in a single project, not one");
+        assert_eq!(reported, one, "the reported size is the largest block, not the sum");
     }
 }

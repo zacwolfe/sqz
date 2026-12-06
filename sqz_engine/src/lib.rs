@@ -182,10 +182,11 @@ pub use codex_integration::{
 };
 pub use claude_md_integration::{
     claude_mcp_config_managed, claude_md_block_bytes, claude_md_block_outdated,
+    claude_md_file_block_bytes, claude_md_file_sqz_path, claude_md_file_state,
     claude_md_guidance_block, claude_md_guidance_state, claude_md_has_guidance,
-    claude_md_path, claude_user_json_path, install_claude_md_guidance,
-    install_claude_mcp_config, refresh_claude_md_guidance, remove_claude_md_guidance,
-    remove_claude_mcp_config,
+    claude_md_path, claude_md_paths, claude_user_json_path, install_claude_md_guidance,
+    install_claude_mcp_config, refresh_claude_md_file, refresh_claude_md_guidance,
+    remove_claude_md_guidance, remove_claude_mcp_config,
 };
 pub use zed_integration::{
     install_zed_guidance, install_zed_mcp_config, remove_zed_guidance,

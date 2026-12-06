@@ -115,9 +115,15 @@ enum Command {
         /// Repair what doctor can repair on its own: remove log rows
         /// where a token-estimator bug recorded output larger than
         /// input (sqz-mcp 1.6.x). The database is backed up to
-        /// `<db>.bak-<date>` first.
+        /// `<db>.bak-<date>` first. Also replace the outdated sqz
+        /// block in this project's `CLAUDE.md` and `.claude/CLAUDE.md`.
         #[arg(long)]
         fix: bool,
+        /// With `--fix`, also refresh the sqz block in `CLAUDE.md` and
+        /// `.claude/CLAUDE.md` of every project sqz has logged output for,
+        /// not only the current directory.
+        #[arg(long, requires = "fix")]
+        all_known_projects: bool,
     },
 
     /// Compress text from stdin or a positional argument.
@@ -517,7 +523,7 @@ fn main() {
         }
 
         Some(Command::Init { yes, global, only, skip, ci }) => cmd_init(yes, global, only, skip, ci),
-        Some(Command::Doctor { fix }) => std::process::exit(doctor::run(fix)),
+        Some(Command::Doctor { fix, all_known_projects }) => std::process::exit(doctor::run(fix, all_known_projects)),
         Some(Command::Compress { text, mode, verify, no_cache, cmd, no_abbrev, lossless }) => {
             cmd_compress(text, &mode, verify, no_cache, cmd, no_abbrev, lossless)
         }

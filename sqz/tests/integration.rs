@@ -1118,10 +1118,10 @@ fn test_doctor_fix_and_init_refresh_an_old_claude_md_block() {
     std::fs::write(&claude_md, format!("{head}{old}{tail}")).unwrap();
 
     let o = run_doctor(home.path(), project.path(), &[]);
-    assert!(stdout(&o).contains("the sqz guidance in CLAUDE.md was written by an older sqz"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("CLAUDE.md files carry an outdated sqz block"), "{}", stdout(&o));
     let o = run_doctor(home.path(), project.path(), &["--fix"]);
-    assert!(stdout(&o).contains("replaced the sqz guidance in CLAUDE.md"), "{}", stdout(&o));
-    assert!(!stdout(&o).contains("CLAUDE.md was written by an older sqz"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("refreshed the sqz block in"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("carry an outdated sqz block"), "{}", stdout(&o));
     let current = |content: &str| {
         let bin = content.split("- Shell: `").nth(1).and_then(|s| s.split(" expand a1b2c3d4`").next()).unwrap();
         let block = sqz_engine::claude_md_guidance_block(bin);
@@ -1135,6 +1135,72 @@ fn test_doctor_fix_and_init_refresh_an_old_claude_md_block() {
     assert!(stdout(&o).contains("replace the sqz block in CLAUDE.md"), "{}", stdout(&o));
     let refreshed = std::fs::read_to_string(&claude_md).unwrap();
     assert_eq!(refreshed, current(&refreshed));
+}
+
+#[test]
+#[cfg(not(windows))]
+fn test_doctor_fixes_stale_claude_md_across_every_known_project() {
+    let home = tempfile::tempdir().unwrap();
+    let project_one = tempfile::tempdir().unwrap();
+    let project_two = tempfile::tempdir().unwrap();
+
+    // Teach sqz about both projects through real compressions, since the
+    // session log is what makes a project a "known" one doctor scans.
+    let payload = r#"{"name":"Alice","age":30,"email":"alice@example.com","status":"active","error":null,"debug_info":"verbose debug data that sqz strips"}"#.repeat(10);
+    for project in [project_one.path(), project_two.path()] {
+        let o = run_sandboxed(home.path(), project, &["compress", payload.as_str()]);
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+
+    // Outdated blocks in project one's root CLAUDE.md and project two's
+    // .claude twin, each wrapped in user-authored text that must survive.
+    let old = "<!-- BEGIN sqz-claude-guidance (auto-installed by sqz init; remove this block to disable) -->\n\n## sqz\n\n- Shell: `/gone/sqz expand a1b2c3d4` (or paste the whole token\n- To get uncompressed output for one command: prefix it with\n  `SQZ_NO_DEDUP=1` (e.g. `SQZ_NO_DEDUP=1 git log | sqz compress`).\n\n<!-- END sqz-claude-guidance -->";
+    let (head, tail) = ("# Team\n\nPrefer small diffs.\n\n", "\n\n## After\n\nKeep me.\n");
+    let first_md = project_one.path().join("CLAUDE.md");
+    let second_md = project_two.path().join(".claude").join("CLAUDE.md");
+    std::fs::write(&first_md, format!("{head}{old}{tail}")).unwrap();
+    std::fs::create_dir_all(second_md.parent().unwrap()).unwrap();
+    std::fs::write(&second_md, format!("{head}{old}{tail}")).unwrap();
+    let second_before = std::fs::read(&second_md).unwrap();
+
+    // Doctor scans every known project, not just the one it runs in.
+    let o = run_doctor(home.path(), project_one.path(), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(out.contains("2 CLAUDE.md files carry an outdated sqz block"), "{out}");
+    for path in [&first_md, &second_md] {
+        let canon = std::fs::canonicalize(path).unwrap();
+        assert!(out.contains(&canon.display().to_string()), "missing {} in {out}", canon.display());
+    }
+    assert!(out.contains("sqz doctor --fix --all-known-projects"), "{out}");
+
+    // A plain --fix only reaches the project it runs in.
+    let o = run_doctor(home.path(), project_one.path(), &["--fix"]);
+    assert!(stdout(&o).contains("refreshed the sqz block in"), "{}", stdout(&o));
+    assert_ne!(std::fs::read_to_string(&first_md).unwrap(), format!("{head}{old}{tail}"));
+    assert_eq!(std::fs::read(&second_md).unwrap(), second_before);
+
+    // --all-known-projects reaches the other project's file.
+    let o = run_doctor(home.path(), project_one.path(), &["--fix", "--all-known-projects"]);
+    assert!(stdout(&o).contains("refreshed the sqz block in"), "{}", stdout(&o));
+    assert_ne!(std::fs::read_to_string(&second_md).unwrap(), format!("{head}{old}{tail}"));
+
+    // Both files now carry the current block, so doctor is clean.
+    let current = |content: &str| {
+        let bin = content.split("- Shell: `").nth(1).and_then(|s| s.split(" expand a1b2c3d4`").next()).unwrap();
+        let block = sqz_engine::claude_md_guidance_block(bin);
+        format!("{head}{}{tail}", block.trim_end_matches('\n'))
+    };
+    let first_now = std::fs::read_to_string(&first_md).unwrap();
+    assert_eq!(first_now, current(&first_now));
+    let second_now = std::fs::read_to_string(&second_md).unwrap();
+    assert_eq!(second_now, current(&second_now));
+    let o = run_doctor(home.path(), project_one.path(), &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+
+    // --all-known-projects is only meaningful together with --fix.
+    let o = run_doctor(home.path(), project_one.path(), &["--all-known-projects"]);
+    assert!(!o.status.success(), "{}", stderr(&o));
 }
 
 #[test]
