@@ -1576,3 +1576,151 @@ fn test_dashboard_help() {
     let out = stdout(&o);
     assert!(out.contains("port") || out.contains("dashboard"), "should show dashboard help: {out}");
 }
+
+// ── recorded savings ──────────────────────────────────────────────────────────
+
+/// Run `sqz` with `stdin` piped in, isolated to the sandbox rooted at `home`.
+/// Mirrors `run_with_stdin` but takes the call-site home so every invocation in
+/// this test shares one `tempfile::tempdir()` (and therefore one `sessions.db`).
+/// The dedup/abbrev/lossless/preset env vars are cleared because they would
+/// override the explicit flags and change what the engine records.
+fn run_in_sandbox(home: &std::path::Path, args: &[&str], stdin: &str) -> Output {
+    use std::io::Write;
+    let mut child = sandboxed(Command::new(sqz_bin()).args(args), home)
+        .env_remove("SQZ_NO_DEDUP")
+        .env_remove("SQZ_NO_ABBREV")
+        .env_remove("SQZ_LOSSLESS")
+        .env_remove("SQZ_PRESET")
+        .current_dir(workspace_root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("failed to spawn sqz");
+    child.stdin.as_mut().unwrap().write_all(stdin.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Token count from the engine's own counter using the preset the production
+/// compress path uses. `require_engine` builds its pipeline from
+/// `Preset::default()` and `count_tokens` derives the model family from that
+/// preset, so this oracle matches what `cmd_compress` writes to `compression_log`.
+fn oracle_tokens(text: &str) -> usize {
+    let pipeline = sqz_engine::CompressionPipeline::new(&sqz_engine::Preset::default());
+    pipeline.count_tokens(text, &sqz_engine::Preset::default()) as usize
+}
+
+#[test]
+fn test_recorded_token_savings_match_input_and_emitted_output() {
+    let home = tempfile::tempdir().unwrap();
+    let db_path = home.path().join("sessions.db");
+
+    // Deterministic redundant payloads. None ends in a newline: the engine path
+    // prints the emitted text byte-for-byte, so the bytes counted and logged
+    // must equal the bytes on stdout. The log and warning blocks are shaped
+    // differently so their token totals cannot coincide; "ok" is the degenerate
+    // no-savings case.
+    let log_owned = concat!(
+        "2024-01-15T08:00:01Z INFO  api-gateway health=ok latency_ms=12 upstream=primary\n",
+        "2024-01-15T08:00:02Z INFO  api-gateway health=ok latency_ms=14 upstream=primary\n",
+        "2024-01-15T08:00:03Z WARN  api-gateway retry=1 queue_depth=37 upstream=primary\n",
+        "2024-01-15T08:00:04Z INFO  api-gateway health=ok latency_ms=11 upstream=secondary\n",
+    )
+    .repeat(30);
+    let log_payload = log_owned.trim_end_matches('\n');
+    let warn_owned = concat!(
+        "src/parser.rs:42:9: warning: unused variable `tok`\n",
+        "src/lexer.rs:88:3: warning: unreachable expression\n",
+        "src/main.rs:17:1: warning: function is never used: `helper`\n",
+    )
+    .repeat(14);
+    let warn_payload = warn_owned.trim_end_matches('\n');
+
+    // (cmd label, input payload). The label is recorded verbatim in cmd_full.
+    let cases: [(&str, &str); 3] = [
+        ("cat app.log", log_payload),
+        ("rg -n warning src", warn_payload),
+        ("true", "ok"),
+    ];
+
+    let mut emitted = Vec::new();
+    for (label, payload) in &cases {
+        let o = run_in_sandbox(
+            home.path(),
+            &["compress", "--mode", "default", "--no-cache", "--cmd", label],
+            payload,
+        );
+        assert!(o.status.success(), "compress {label:?} should exit 0: {}", stderr(&o));
+        emitted.push(stdout(&o));
+    }
+
+    // Read the log rows back: they must describe exactly what was emitted.
+    let conn = rusqlite::Connection::open(&db_path)
+        .unwrap_or_else(|e| panic!("failed to open {}: {e}", db_path.display()));
+    let mut stmt = conn
+        .prepare("SELECT tokens_original, tokens_compressed, cmd_full FROM compression_log ORDER BY id")
+        .unwrap();
+    let rows: Vec<(u64, u64, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+
+    assert_eq!(rows.len(), cases.len(), "expected one log row per compress");
+    for (i, (label, payload)) in cases.iter().enumerate() {
+        let (tok_in, tok_out, cmd_full) = &rows[i];
+        let out = &emitted[i];
+        assert_eq!(cmd_full, *label, "cmd_full should record the --cmd label");
+        assert_eq!(
+            *tok_in as usize,
+            oracle_tokens(payload),
+            "tokens_original should match the input for {label:?}"
+        );
+        assert_eq!(
+            *tok_out as usize,
+            oracle_tokens(out),
+            "tokens_compressed should match the emitted text for {label:?}"
+        );
+        if *label == "true" {
+            assert!(
+                tok_out <= tok_in,
+                "degenerate payload should not grow (in={tok_in}, out={tok_out})"
+            );
+        } else {
+            assert!(
+                tok_out < tok_in,
+                "redundant payload {label:?} should save tokens (in={tok_in}, out={tok_out})"
+            );
+        }
+    }
+
+    // stats --json aggregates the same rows.
+    let stats = run_in_sandbox(home.path(), &["stats", "--json"], "");
+    assert!(stats.status.success(), "stats --json should exit 0: {}", stderr(&stats));
+    let stats_out = stdout(&stats);
+    let v: serde_json::Value = serde_json::from_str(&stats_out)
+        .unwrap_or_else(|e| panic!("stats --json is not valid JSON: {e}\n{stats_out}"));
+    let tokens_in = v["tokensIn"].as_u64().expect("tokensIn");
+    let tokens_out = v["tokensOut"].as_u64().expect("tokensOut");
+    let tokens_saved = v["tokensSaved"].as_u64().expect("tokensSaved");
+    assert_eq!(
+        v["totalCompressions"].as_u64(),
+        Some(cases.len() as u64),
+        "totalCompressions should count every row"
+    );
+    let expect_in: u64 = rows.iter().map(|r| r.0).sum();
+    let expect_out: u64 = rows.iter().map(|r| r.1).sum();
+    assert_eq!(tokens_in, expect_in, "tokensIn should be the sum of tokens_original");
+    assert_eq!(tokens_out, expect_out, "tokensOut should be the sum of tokens_compressed");
+    assert_eq!(tokens_saved, tokens_in - tokens_out, "tokensSaved should be tokensIn - tokensOut");
+
+    // gain's summary line uses the same aggregates.
+    let gain = run_in_sandbox(home.path(), &["gain"], "");
+    assert!(gain.status.success(), "gain should exit 0: {}", stderr(&gain));
+    let gain_out = stdout(&gain);
+    let expected = format!("Total: {} compressions, {} tokens saved", cases.len(), tokens_saved);
+    assert!(
+        gain_out.contains(&expected),
+        "gain summary should read {expected:?}: {gain_out}"
+    );
+}
